@@ -1,0 +1,74 @@
+<img src="docs/logo.png" alt="Horton Cam" width="128" align="right">
+
+# Horton Cam – OBS plugin (beta)
+
+Use Android phones as wireless 4K cameras in OBS Studio – free, open source, multiple phones at once.
+
+> **Beta.** Tested on one Windows PC with four Samsung devices (SM-A556B Android 17, SM-A725F Android 14,
+> SM-A515F, SM-X526B). Feedback and bug reports are welcome.
+
+The phone app is a separate repository: **[HortonCam-Android](https://github.com/horton100-project/HortonCam-Android)**.
+
+## Features
+
+- Up to 4K 30 FPS per phone, H.265/H.264 hardware encoding on the phone, hardware decoding (D3D11VA) on the PC
+- Several phones at the same time over Wi-Fi (tested: 4 × 4K, ~80 Mbit/s total)
+- Pairing with a QR code shown in the OBS source, no IP addresses to type
+- Mutual TLS 1.3 encryption with certificate pinning on both sides
+- Camera selection (back / front / wide), "Maximum" resolution per camera
+- Automatic orientation (portrait / landscape / upside down) plus manual rotation and mirroring – done on the GPU
+- Light: the camera LED (back camera) or a white "screen light" (front camera)
+- Thermal protection: the phone lowers FPS/resolution step by step when it gets hot, and recovers when it cools down
+
+## Requirements
+
+- Windows 10 1809 or newer, 64-bit; OBS Studio 33 or newer
+- Android 10 or newer phone with the Horton Cam app; PC and phone on the same Wi-Fi network
+
+## Usage
+
+1. Install the plugin and the phone app, start the app and tap **Share camera with OBS**.
+2. In OBS add the source **Horton Cam (Android camera)**. A QR code appears in the source for 5 minutes.
+3. In the app tap **Pair with a new PC**, scan the QR code and confirm. The phone shows the PC ID – it must match
+   the ID in the source properties / OBS log.
+4. The picture appears. Camera, orientation, mirroring and light can be changed in the source properties or in the app.
+
+## Building (Windows)
+
+Visual Studio 2022 and CMake 3.28+ are required. Based on the official
+[obs-plugintemplate](https://github.com/obsproject/obs-plugintemplate):
+
+```
+cmake --preset windows-x64
+cmake --build --preset windows-x64
+```
+
+The build downloads the OBS sources/dependencies and **Mbed TLS 3.6.8** (checked with a SHA-256 hash).
+Mbed TLS is built into the plugin statically and thread-safe; the older copy shipped with OBS is not used.
+
+## Security
+
+- The PC always connects to the phone; the PC opens no listening port.
+- Pairing: a one-time 128-bit secret in the QR code (valid 5 minutes) authenticates both certificates
+  (HMAC-SHA256); after that, both sides accept only the pinned certificate.
+- The phone accepts connections only from the Wi-Fi network, with handshake time limits, and only a paired PC can
+  start the camera. The phone notification always shows when the camera is live, with a Stop button.
+- mDNS announcements contain no device name or stable ID (daily changing tags only).
+- The PC key is stored encrypted with Windows DPAPI; the phone key is non-exportable in Android Keystore.
+
+Protocol and design (in Hungarian): [docs/PROTOKOLL.md](docs/PROTOKOLL.md).
+Please report security issues privately to **horton100gaming@gmail.com** instead of opening a public issue.
+
+## License
+
+GPL-2.0-or-later (see [LICENSE](LICENSE)). Third-party: Mbed TLS (Apache-2.0 OR GPL-2.0-or-later),
+QR Code generator library by Project Nayuki (MIT, from obs-deps), FFmpeg (LGPL, the copy shipped with OBS).
+
+---
+
+### Magyarul röviden
+
+Android telefonok vezeték nélküli 4K kameraként az OBS-ben – ingyenes, nyílt forráskódú, több telefon egyszerre.
+QR-kódos párosítás, kétirányú TLS 1.3 titkosítás, kameraválasztás, automatikus képirány, fény és hővédelem.
+Béta verzió: visszajelzést és hibajelentést szívesen fogadunk. Biztonsági hibát kérjük e-mailben jelezz:
+horton100gaming@gmail.com.
