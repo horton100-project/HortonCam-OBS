@@ -70,3 +70,10 @@ Gép: Ryzen 7 7700, RX 6750 XT, Windows, OBS 33.
     megszakítható várakozások, élő értesítés + Leállítás, azonnali visszavonás, mDNS: napi azonosító + minden találat
     kipróbálása, QR csak kérésre + megerősítés a telefonon, szövegszűrés, kulcs-biztonsági mentés, mentési szabályok.
     Utána: GitHub (HortonCam-OBS, HortonCam-Android, GPL-2.0-or-later, nyilvános béta), majd zárt Play-teszt
+
+## Ismert apróságok (béta)
+- Ha az OBS forrás tulajdonságai ablak a telefon szinkronja ELŐTT volt megnyitva, és ott módosítunk valamit,
+  az ablak régi képirány/fény értékeit küldheti a telefonnak (a telefonon újra beállítható). Javítás: csak a
+  ténylegesen módosított mezőt küldeni.
+- Telefononként globális 4 nem hitelesített kapcsolat; IP-címenkénti korlát később.
+- CGNAT/Tailscale (100.64.0.0/10) címről a telefon nem fogad kapcsolatot.

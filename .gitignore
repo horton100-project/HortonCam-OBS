@@ -5,6 +5,7 @@
 !/cmake
 !/data
 !/docs
+!/installer
 !/src
 !.clang-format
 !.gersemirc
