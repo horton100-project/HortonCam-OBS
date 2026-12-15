@@ -182,8 +182,12 @@ bool hc_conn_read(struct hc_conn *c, uint8_t *buf, size_t len, volatile bool *st
 	while (got < len) {
 		if (stop && *stop)
 			return false;
-		if (hc_time_ns() - last_progress > READ_STALL_NS)
-			return false; /* egy üzenet közepén elakadt a kapcsolat */
+		if (hc_time_ns() - last_progress > READ_STALL_NS) {
+			/* egy üzenet közepén elakadt a kapcsolat */
+			hc_log(HC_LOG_WARNING, "15 mp óta nem érkezett adat egy üzenet közepén – a telefon hálózata "
+					       "akadt be (gyenge Wi-Fi?); újracsatlakozás");
+			return false;
+		}
 		int r = mbedtls_ssl_read(&c->ssl, buf + got, len - got);
 		if (r > 0) {
 			got += (size_t)r;
@@ -212,8 +216,11 @@ static bool write_all(struct hc_conn *c, const uint8_t *data, size_t len)
 	while (sent < len) {
 		if (c->stop && *c->stop)
 			return false;
-		if (hc_time_ns() - last_progress > WRITE_STALL_NS)
-			return false; /* a telefon nem olvas: ne akadjon el a szál */
+		if (hc_time_ns() - last_progress > WRITE_STALL_NS) {
+			/* a telefon nem olvas: ne akadjon el a szál */
+			hc_log(HC_LOG_WARNING, "A telefon 5 mp óta nem fogad adatot – újracsatlakozás");
+			return false;
+		}
 		int r = mbedtls_ssl_write(&c->ssl, data + sent, len - sent);
 		if (r > 0) {
 			sent += (size_t)r;

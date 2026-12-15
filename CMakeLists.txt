@@ -40,9 +40,34 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE src/plugin-main.c src/hc-source.c s
 # Platformfüggetlen; a Horton Cam Desktop is ezt használja (core/CMakeLists.txt).
 add_subdirectory(core)
 
-# QR-kód – az OBS hivatalos obs-deps csomagjából
-find_package(qrcodegencpp REQUIRED)
-target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE hortoncam-core qrcodegencpp::qrcodegencpp)
+# QR-kód: Windowson/macOS-en az OBS hivatalos obs-deps csomagjából; Linuxon (ahol a rendszerben ritkán van)
+# a forrásból, ellenőrzött hash-sel.
+if(NOT WIN32 AND NOT APPLE)
+  find_package(qrcodegencpp QUIET)
+endif()
+if(TARGET qrcodegencpp::qrcodegencpp OR WIN32 OR APPLE)
+  find_package(qrcodegencpp REQUIRED)
+  set(HC_QRCODEGEN qrcodegencpp::qrcodegencpp)
+else()
+  include(FetchContent)
+  FetchContent_Declare(
+    hc_qrcodegen
+    URL "https://github.com/nayuki/QR-Code-generator/archive/refs/tags/v1.8.0.tar.gz"
+    URL_HASH SHA256=2ec0a4d33d6f521c942eeaf473d42d5fe139abcfa57d2beffe10c5cf7d34ae60
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+  )
+  FetchContent_MakeAvailable(hc_qrcodegen)
+  add_library(hc_qrcodegen STATIC "${hc_qrcodegen_SOURCE_DIR}/cpp/qrcodegen.cpp")
+  target_include_directories(hc_qrcodegen PUBLIC "${hc_qrcodegen_SOURCE_DIR}/cpp")
+  set_target_properties(hc_qrcodegen PROPERTIES POSITION_INDEPENDENT_CODE ON COMPILE_WARNING_AS_ERROR OFF)
+  set(HC_QRCODEGEN hc_qrcodegen)
+endif()
+target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE hortoncam-core ${HC_QRCODEGEN})
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  # A beépített (statikus) mbedTLS és a többi könyvtár szimbólumai ne látsszanak kifelé:
+  # így nem ütközhetnek az OBS folyamatában esetleg betöltött másik mbedTLS-sel.
+  target_link_options(${CMAKE_PROJECT_NAME} PRIVATE "LINKER:--exclude-libs,ALL")
+endif()
 # A mag (és a saját mbedTLS) fejlécei előzzék meg az obs-deps-ben lévő régebbi mbedTLS-t.
 target_include_directories(
   ${CMAKE_PROJECT_NAME}

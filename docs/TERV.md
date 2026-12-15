@@ -73,6 +73,8 @@ Gép: Ryzen 7 7700, RX 6750 XT, Windows, OBS 33.
 
 ## Ismert apróságok (béta)
 - CGNAT/Tailscale (100.64.0.0/10) címről a telefon nem fogad kapcsolatot.
+- OBS 33-tól a mostani telepítési hely (plugins/horton-cam/bin/64bit) „Legacy”: még betöltődik, de legkésőbb az
+  OBS 34 (kb. 2027 augusztus) előtt át kell állni az új szerkezetre (Windows-telepítő, ZIP, Linux-script).
 - Kivizsgálandó: az OBS kilépéskor „Number of memory leaks: 1”-et ír (0.1.0 óta ugyanannyi, nem a 0.2.0 hozta).
   Ellenőrzés: egy OBS-indítás/bezárás a plugin nélkül – ha akkor is 1, nem a miénk.
 
@@ -122,3 +124,17 @@ Gép: Ryzen 7 7700, RX 6750 XT, Windows, OBS 33.
 - Mellékesen javítva: a telefontól jött szöveg csonkolásakor a végén maradhatott egy fél UTF-8 karakter (régi hiba).
 - Nyitott kérdések a Linux-lépéshez: kulcsvédelem Linuxon (most: fájl 0600 jogosultsággal; lehetőség: Secret Service/libsecret),
   mDNS Linuxon Avahi-val, macOS-en dns_sd (most: csak kézi cím).
+
+### 2. lépés: OBS-plugin Linuxra – döntések (2026-12-15)
+- Kulcstárolás Linuxon: rendszer kulcstár (Secret Service: GNOME Keyring / KWallet), ha van; különben védett fájl (0600),
+  és ezt a napló jelzi.
+- Első tesztrendszer: Dávid Ubuntu 26.04 VM-je, OBS a hivatalos PPA-ból (ppa:obsproject/obs-studio, „resolute”).
+- Teendők: Avahi-s mDNS, Secret Service kulcstár, VAAPI/szoftveres dekódolás, Linux build + telepítő script,
+  rejtett mbedTLS-szimbólumok a .so-ban (-Wl,--exclude-libs,ALL), a PPA-s OBS verziójához illő libobs.
+
+### 2. lépés állapota (2026-12-15)
+- Linux (Ubuntu 26.04 VM, OBS 33.0.2 PPA): fordítás + mag-tesztek a 26.04-es fordítóval rendben; Avahi-felderítés,
+  GNOME Keyring kulcstár, párosítás, kép (szoftveres dekódolás), képirány, újraindítás, újrapárosítás, repülőmód: rendben.
+  A VM gyenge (2 mag): két 4K kép szoftveres dekódolását nem bírja – valódi Linuxos gépen is érdemes kipróbálni.
+- Új: párosítás után és újrakapcsolódáskor az utoljára működő címet próbálja először (nem vár 15–25 mp-et a felderítésre).
+- A build-linux.sh rootként nem fut (a plugin a futtató felhasználónak települ).

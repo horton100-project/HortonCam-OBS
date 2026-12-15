@@ -81,15 +81,36 @@ target_sources(
     src/hc-identity.c
     src/hc-threading.c
     src/hc-client.c
+    src/hc-mdns-table.c
+    src/hc-keywrap.c
 )
 if(WIN32)
   target_sources(hortoncam-core PRIVATE src/platform/hc-platform-win.c src/platform/hc-mdns-win.c)
   target_link_libraries(hortoncam-core PUBLIC ws2_32 dnsapi crypt32 bcrypt)
   target_compile_definitions(hortoncam-core PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 else()
-  target_sources(hortoncam-core PRIVATE src/platform/hc-platform-posix.c src/platform/hc-mdns-none.c)
+  target_sources(hortoncam-core PRIVATE src/platform/hc-platform-posix.c)
   find_package(Threads REQUIRED)
   target_link_libraries(hortoncam-core PUBLIC Threads::Threads)
+  # Kulcstár: Linuxon Secret Service (libsecret, futásidőben betöltve), macOS: Keychain – később
+  if(APPLE)
+    target_sources(hortoncam-core PRIVATE src/platform/hc-keyring-none.c)
+  else()
+    target_sources(hortoncam-core PRIVATE src/platform/hc-keyring-linux.c)
+    target_link_libraries(hortoncam-core PUBLIC ${CMAKE_DL_LIBS})
+  endif()
+  # mDNS: Linuxon Avahi (ha nincs, csak kézi cím); macOS: dns_sd – később
+  find_package(PkgConfig QUIET)
+  if(PKG_CONFIG_FOUND AND NOT APPLE)
+    pkg_check_modules(HC_AVAHI IMPORTED_TARGET avahi-client)
+  endif()
+  if(HC_AVAHI_FOUND)
+    target_sources(hortoncam-core PRIVATE src/platform/hc-mdns-avahi.c)
+    target_link_libraries(hortoncam-core PRIVATE PkgConfig::HC_AVAHI)
+  else()
+    message(WARNING "Horton Cam: Avahi (avahi-client) nem található – mDNS-felderítés nélkül, csak kézi cím")
+    target_sources(hortoncam-core PRIVATE src/platform/hc-mdns-none.c)
+  endif()
 endif()
 set_target_properties(hortoncam-core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(hortoncam-core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")

@@ -5,7 +5,7 @@
 Use Android phones as wireless 4K cameras in OBS Studio – free, open source, multiple phones at once.
 
 > **Beta.** Tested on one Windows PC with four Samsung devices (SM-A556B Android 17, SM-A725F Android 14,
-> SM-A515F, SM-X526B). Feedback and bug reports are welcome.
+> SM-A515F, SM-X526B), and on Ubuntu 26.04 (virtual machine). Feedback and bug reports are welcome.
 
 The phone app is a separate repository: **[HortonCam-Android](https://github.com/horton100-project/HortonCam-Android)**.
 
@@ -23,6 +23,7 @@ The phone app is a separate repository: **[HortonCam-Android](https://github.com
 ## Requirements
 
 - Windows 10 1809 or newer, 64-bit; OBS Studio 33 or newer
+- or Linux: Ubuntu 24.04 or newer (others may work) with OBS Studio 33 from the official PPA
 - Android 10 or newer phone with the Horton Cam app; PC and phone on the same Wi-Fi network
 
 ## Usage
@@ -32,6 +33,20 @@ The phone app is a separate repository: **[HortonCam-Android](https://github.com
 3. In the app tap **Pair with a new PC**, scan the QR code and confirm. The phone shows the PC ID – it must match
    the ID in the source properties / OBS log.
 4. The picture appears. Camera, orientation, mirroring and light can be changed in the source properties or in the app.
+
+## Installing on Linux
+
+Download `HortonCam-OBS-<version>-linux-source.tar.gz` from [Releases](https://github.com/horton100-project/HortonCam-OBS/releases), then:
+
+```
+tar xzf HortonCam-OBS-*-linux-source.tar.gz
+cd horton-cam
+./build-linux.sh
+```
+
+Run it as your normal user (not root): it asks for sudo only to install the build packages, then builds the plugin
+and installs it to `~/.config/obs-studio/plugins/horton-cam`. `./build-linux.sh --test` runs the core tests first.
+Phones are found via Avahi (mDNS); the PC key is protected by the system keyring (GNOME Keyring / KWallet) when available.
 
 ## Building (Windows)
 
@@ -50,7 +65,7 @@ Mbed TLS is built into the plugin statically and thread-safe; the older copy shi
 
 - `core/` – **hortoncam-core**, a portable C library with no OBS dependency: protocol, mutual TLS 1.3, QR pairing,
   machine identity, discovery, decoding and the connection engine (`hc-client.h`). Platform code lives in
-  `core/src/platform/` (Windows today; POSIX parts are in place for the planned Linux/macOS versions).
+  `core/src/platform/` (Windows and Linux; macOS is planned).
   The planned Horton Cam Desktop (virtual camera for Teams/Zoom) will use the same library.
 - `src/` – the OBS plugin itself: source, settings, rendering (rotation/mirroring) and the pairing QR image.
 
@@ -70,7 +85,8 @@ cmake --build build-core && ctest --test-dir build-core --output-on-failure
 - The phone accepts connections only from the Wi-Fi network, with handshake time limits, and only a paired PC can
   start the camera. The phone notification always shows when the camera is live, with a Stop button.
 - mDNS announcements contain no device name or stable ID (daily changing tags only).
-- The PC key is stored encrypted with Windows DPAPI; the phone key is non-exportable in Android Keystore.
+- The PC key is stored encrypted with Windows DPAPI (Linux: wrapped with a key kept in the system keyring);
+  the phone key is non-exportable in Android Keystore.
 
 Protocol and design (in Hungarian): [docs/PROTOKOLL.md](docs/PROTOKOLL.md).
 Please report security issues privately to **horton100gaming@gmail.com** instead of opening a public issue.
@@ -86,5 +102,6 @@ QR Code generator library by Project Nayuki (MIT, from obs-deps), FFmpeg (LGPL, 
 
 Android telefonok vezeték nélküli 4K kameraként az OBS-ben – ingyenes, nyílt forráskódú, több telefon egyszerre.
 QR-kódos párosítás, kétirányú TLS 1.3 titkosítás, kameraválasztás, automatikus képirány, fény és hővédelem.
+Windowson telepítővel, Linuxon a `build-linux.sh` scripttel (a saját felhasználóddal futtasd, nem rootként).
 Béta verzió: visszajelzést és hibajelentést szívesen fogadunk. Biztonsági hibát kérjük e-mailben jelezz:
 horton100gaming@gmail.com.

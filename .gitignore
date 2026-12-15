@@ -4,6 +4,7 @@
 # Except for default project files
 !/cmake
 !/core
+!build-linux.sh
 !/data
 !/docs
 !/installer

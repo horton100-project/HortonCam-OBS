@@ -3,10 +3,10 @@
 ; Fordítás: release.bat (a lefordított plugint az install\horton-cam mappából veszi)
 
 #ifndef AppVersion
-  #define AppVersion "0.2.0-beta"
+  #define AppVersion "0.3.0-beta"
 #endif
 #ifndef FileVersion
-  #define FileVersion "0.2.0.0"
+  #define FileVersion "0.3.0.0"
 #endif
 
 [Setup]

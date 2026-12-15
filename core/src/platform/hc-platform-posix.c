@@ -6,6 +6,8 @@
 #define _GNU_SOURCE
 #endif
 #include "hc-platform.h"
+#include "../hc-keyring.h"
+#include "../hc-keywrap.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -148,20 +150,43 @@ void hc_secure_zero(void *p, size_t len)
 		*v++ = 0;
 }
 
+/*
+ * Kulcsvédelem: a rendszer kulcstárában (Linux: Secret Service) lévő csomagolókulccsal AES-256-GCM.
+ * Ha nincs kulcstár: a fájl jogosultsága (0600) véd, és ezt egyszer a napló jelzi.
+ */
 bool hc_protect(const uint8_t *in, size_t len, uint8_t **out, size_t *out_len)
 {
-	/* Egyelőre nincs rendszerszintű kulcstár: a fájl jogosultsága (0600) véd. */
-	*out = malloc(len ? len : 1);
-	if (!*out)
-		return false;
-	memcpy(*out, in, len);
-	*out_len = len;
-	return true;
+	uint8_t key[HC_WRAP_KEY_LEN];
+	if (hc_keyring_wrap_key(key, true)) {
+		bool ok = hc_wrap_seal(key, in, len, out, out_len);
+		hc_secure_zero(key, sizeof(key));
+		if (ok)
+			hc_log(HC_LOG_INFO, "A gép kulcsa a rendszer kulcstárával védve");
+		return ok;
+	}
+	hc_log(HC_LOG_WARNING, "Nincs elérhető rendszer kulcstár (GNOME Keyring / KWallet): a gép kulcsát csak a fájl "
+			       "jogosultsága védi (csak ez a felhasználó olvashatja)");
+	return hc_wrap_plain(in, len, out, out_len);
 }
 
 bool hc_unprotect(const uint8_t *in, size_t len, uint8_t **out, size_t *out_len)
 {
-	return hc_protect(in, len, out, out_len);
+	switch (hc_wrap_kind_of(in, len)) {
+	case HC_WRAP_SEALED: {
+		uint8_t key[HC_WRAP_KEY_LEN];
+		if (!hc_keyring_wrap_key(key, false)) {
+			hc_log(HC_LOG_WARNING, "A gép kulcsához a rendszer kulcstára kell, de nem érhető el (zárolt?)");
+			return false;
+		}
+		bool ok = hc_wrap_open(key, in, len, out, out_len);
+		hc_secure_zero(key, sizeof(key));
+		return ok;
+	}
+	case HC_WRAP_PLAIN:
+		return hc_wrap_unplain(in, len, out, out_len);
+	default:
+		return false;
+	}
 }
 
 void hc_free_secret(uint8_t *p, size_t len)

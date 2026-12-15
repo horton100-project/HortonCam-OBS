@@ -1,5 +1,5 @@
 # Horton Cam mag – tesztek (Linux/macOS; a teszt-telefon POSIX socketet használ)
-foreach(_t IN ITEMS test-basic test-identity test-session)
+foreach(_t IN ITEMS test-basic test-identity test-session test-mdns-table test-keywrap)
   add_executable(${_t} ${_t}.c)
   target_link_libraries(${_t} PRIVATE hortoncam-core ${HC_JANSSON})
   add_test(NAME ${_t} COMMAND ${_t})

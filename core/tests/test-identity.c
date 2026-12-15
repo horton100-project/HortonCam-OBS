@@ -35,6 +35,13 @@ int main(void)
 	snprintf(kp, sizeof(kp), "%s/identity-key.bin", dir);
 	struct stat st;
 	CHECK(stat(kp, &st) == 0 && (st.st_mode & 0077) == 0);
+	/* a kulcsfájl csomagolt formátumú (kulcstárral titkosított vagy jelölt sima), nem nyers PEM */
+	FILE *kf = fopen(kp, "rb");
+	char magic[5] = {0};
+	CHECK(kf && fread(magic, 1, 4, kf) == 4);
+	if (kf)
+		fclose(kf);
+	CHECK(strcmp(magic, "HCK1") == 0 || strcmp(magic, "HCP0") == 0);
 
 	/* újratöltés: ugyanaz az ujjlenyomat (nem kell újra párosítani) */
 	CHECK(hc_identity_init(&b, dir, "Horton Cam Teszt"));

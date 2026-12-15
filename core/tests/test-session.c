@@ -15,6 +15,7 @@
 #include "hc-proto.h"
 #include "hc-threading.h"
 #include "hc-util.h"
+#include "../src/hc-mdns-table.h"
 
 #include <arpa/inet.h>
 #include <jansson.h>
@@ -507,6 +508,11 @@ static void scenario_session(struct hc_identity *pc, struct phone *ph, struct ho
 			  "{\"view\":{\"mode\":-1,\"rot\":90,\"flipH\":true,\"flipV\":false,\"camera\":\"0\","
 			  "\"light\":true,\"lightKind\":\"led\",\"lightLevel\":3,\"lightMax\":5},"
 			  "\"thermalStep\":2,\"thermal\":3,\"fps\":30,\"tempC\":41.5}"));
+	/* torlódás: a telefon sok képkockát dob el – a napló érthetően jelzi, egyszer */
+	CHECK(p_send_json(&t, HC_MSG_STATUS, "{\"dropped\":5}"));
+	CHECK(p_send_json(&t, HC_MSG_STATUS, "{\"dropped\":120}"));
+	CHECK(p_send_json(&t, HC_MSG_STATUS, "{\"dropped\":300}"));
+	CHECK(wait_log("Teszt telefon: a telefon nem tudja időben kiküldeni a képet (115 eldobott képkocka", 5000));
 	/* hibás és duplikált kulcsos JSON: nem bontja a kapcsolatot, csak jelzi */
 	CHECK(p_send_json(&t, HC_MSG_STATUS, "{\"a\":1,\"a\":2}"));
 	CHECK(p_send_json(&t, HC_MSG_STATUS, "nem json"));
@@ -784,6 +790,7 @@ static void scenario_stalled_phone(struct hc_identity *pc, struct phone *ph)
 	CHECK(send(t.sock, partial, sizeof(partial), MSG_NOSIGNAL) == (ssize_t)sizeof(partial));
 	uint64_t t0 = hc_time_ns();
 	CHECK(wait_log("Kapcsolat lezárva: Elakad", 25000));
+	CHECK(log_has("15 mp óta nem érkezett adat egy üzenet közepén"));
 	uint64_t dt = (hc_time_ns() - t0) / 1000000ULL;
 	CHECK(dt >= 10000 && dt <= 20000);
 	close(t.sock);
@@ -808,6 +815,56 @@ static void scenario_stalled_phone(struct hc_identity *pc, struct phone *ph)
 	t.sock = -1;
 	mbedtls_ssl_free(&t.ssl);
 	mbedtls_ssl_config_free(&t.conf);
+}
+
+/* ------------------------------------------------------------------ 9. párosítás felderítéssel, utána azonnali kapcsolódás */
+
+static void scenario_connect_right_after_pairing(struct hc_identity *pc, struct phone *ph)
+{
+	phone_drain(ph);
+	hc_mdns_table_clear();
+	struct host h;
+	memset(&h, 0, sizeof(h));
+	hc_mutex_init(&h.mx);
+	hc_client *c = make_client(pc, &h, true);
+	struct hc_client_settings st;
+	memset(&st, 0, sizeof(st)); /* nincs kézi cím: felderítéssel */
+	st.fps = 30;
+	st.bitrate_mbps = 20;
+	snprintf(st.codec, sizeof(st.codec), "h265");
+	hc_client_update(c, &st);
+	for (int w = 0; w < 3000 && h.qr_shown < 1; w += 20)
+		hc_sleep_ms(20);
+	hc_mutex_lock(&h.mx);
+	char url[HC_PAIR_URL_MAX];
+	snprintf(url, sizeof(url), "%s", h.url);
+	hc_mutex_unlock(&h.mx);
+	uint8_t id[16], sec[32];
+	CHECK(url_param(url, "id", id) == 8 && url_param(url, "s", sec) == 16);
+	char hex[17];
+	hc_to_hex(id, 8, hex);
+	/* a telefon párosítási módban hirdeti magát (pr) – napi azonosító (t) NINCS a hirdetésben */
+	hc_mdns_table_store("HortonCam-teszt", "127.0.0.1", ph->port, NULL, hex, hc_time_ns());
+
+	struct ptls t;
+	static uint8_t buf[65537];
+	uint32_t len = 0;
+	CHECK(phone_accept(ph, &t, 5000) == 0);
+	CHECK(p_read_type(&t, HC_MSG_PAIR_PROOF, buf, &len));
+	uint8_t ok[32 + 32];
+	CHECK(hc_pair_proof(sec, HC_PAIR_LABEL_PHONE, id, ph->id.fingerprint, pc->fingerprint, ok));
+	memcpy(ok + 32, "{\"name\":\"Gyors\"}", 16);
+	CHECK(p_send_frame(&t, HC_MSG_PAIR_OK, ok, 48));
+	ptls_close(&t);
+	hc_mdns_table_clear(); /* a párosítási hirdetés megszűnik; napi azonosító még nem látszik */
+
+	/* a gép azonnal (nem a felderítés következő körében) kapcsolódik a párosított telefonhoz */
+	uint64_t t0 = hc_time_ns();
+	CHECK(phone_accept(ph, &t, 3000) == 0);
+	CHECK(p_read_type(&t, HC_MSG_HELLO, buf, &len));
+	CHECK((hc_time_ns() - t0) / 1000000ULL < 3000);
+	ptls_close(&t);
+	hc_client_destroy(c);
 }
 
 int main(void)
@@ -847,6 +904,8 @@ int main(void)
 	scenario_settings_change_keeps_pairing(&pc);
 	printf("8. elakadó telefon...\n");
 	scenario_stalled_phone(&pc, &ph);
+	printf("9. azonnali kapcsolódás párosítás után...\n");
+	scenario_connect_right_after_pairing(&pc, &ph);
 
 	close(ph.lsock);
 	hc_identity_free(&ph.id);

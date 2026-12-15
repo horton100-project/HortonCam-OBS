@@ -7,6 +7,7 @@
  * Minden közös állapotot a mutex véd; a függő Windows-kéréseket leállításkor megvárjuk.
  */
 #include "hc-mdns.h"
+#include "../hc-mdns-table.h"
 
 #include <winsock2.h>
 #include <windows.h>
@@ -18,20 +19,8 @@
 #include <string.h>
 
 #define SERVICE_QUERY L"_hortoncam._tcp.local"
-#define MAX_ENTRIES 32
 #define MAX_RESOLVES 64
-#define ENTRY_TTL_NS (24ULL * 3600ULL * 1000000000ULL)
 #define REBROWSE_MIN_NS (15ULL * 1000000000ULL)
-
-struct entry {
-	bool used;
-	wchar_t instance[256];
-	char ip[INET_ADDRSTRLEN];
-	uint16_t port;
-	char t[200]; /* napi azonosítók: 16 hex karakterenként, egymás után */
-	char pr[40];
-	uint64_t seen_ns;
-};
 
 /* Az aszinkron feloldás végéig élő adat: a név saját másolata. */
 struct resolve_ctx {
@@ -40,7 +29,6 @@ struct resolve_ctx {
 	bool active;
 };
 
-static struct entry entries[MAX_ENTRIES];
 static struct resolve_ctx *resolves[MAX_RESOLVES];
 static hc_mutex mutex;
 static volatile long mutex_ok;
@@ -63,53 +51,33 @@ static void copy_ascii(char *dst, size_t size, const wchar_t *src)
 	dst[j] = '\0';
 }
 
-static void remove_instance_locked(const wchar_t *name)
+/* Példánynév UTF-8-ra (a közös tábla UTF-8-at tárol). */
+static void to_utf8(char *dst, int size, const wchar_t *src)
 {
-	for (int i = 0; i < MAX_ENTRIES; i++)
-		if (entries[i].used && _wcsicmp(entries[i].instance, name) == 0)
-			entries[i].used = false;
+	if (!src || WideCharToMultiByte(CP_UTF8, 0, src, -1, dst, size, NULL, NULL) <= 0)
+		dst[0] = '\0';
 }
 
 static void store_instance(PDNS_SERVICE_INSTANCE inst)
 {
 	if (!inst || !inst->ip4Address || !inst->pszInstanceName)
 		return;
-	struct entry e;
-	memset(&e, 0, sizeof(e));
-	e.used = true;
-	wcsncpy_s(e.instance, 256, inst->pszInstanceName, _TRUNCATE);
+	char name[256], ip[INET_ADDRSTRLEN] = "", t[200] = "", pr[40] = "";
+	to_utf8(name, sizeof(name), inst->pszInstanceName);
 	struct in_addr a;
 	a.s_addr = *inst->ip4Address;
-	inet_ntop(AF_INET, &a, e.ip, sizeof(e.ip));
-	e.port = inst->wPort;
+	inet_ntop(AF_INET, &a, ip, sizeof(ip));
 	for (DWORD i = 0; i < inst->dwPropertyCount; i++) {
 		const wchar_t *k = inst->keys[i];
 		const wchar_t *v = inst->values[i];
 		if (!k || !v)
 			continue;
 		if (wcscmp(k, L"t") == 0)
-			copy_ascii(e.t, sizeof(e.t), v);
+			copy_ascii(t, sizeof(t), v);
 		else if (wcscmp(k, L"pr") == 0)
-			copy_ascii(e.pr, sizeof(e.pr), v);
+			copy_ascii(pr, sizeof(pr), v);
 	}
-	e.seen_ns = hc_time_ns();
-
-	hc_mutex_lock(&mutex);
-	int slot = -1, oldest = 0;
-	for (int i = 0; i < MAX_ENTRIES; i++) {
-		if (entries[i].used && wcscmp(entries[i].instance, e.instance) == 0) {
-			slot = i;
-			break;
-		}
-		if (slot < 0 && !entries[i].used)
-			slot = i;
-		if (entries[i].seen_ns < entries[oldest].seen_ns)
-			oldest = i;
-	}
-	if (slot < 0)
-		slot = oldest;
-	entries[slot] = e;
-	hc_mutex_unlock(&mutex);
+	hc_mdns_table_store(name, ip, inst->wPort, t, pr, hc_time_ns());
 }
 
 static void WINAPI resolve_done(DWORD status, PVOID ctx, PDNS_SERVICE_INSTANCE inst)
@@ -179,9 +147,9 @@ static void WINAPI browse_cb(DWORD status, PVOID ctx, PDNS_RECORD records)
 				continue;
 			if (r->dwTtl == 0) {
 				/* „Viszlát” üzenet: a telefon leállt, töröljük. */
-				hc_mutex_lock(&mutex);
-				remove_instance_locked(r->Data.PTR.pNameHost);
-				hc_mutex_unlock(&mutex);
+				char name[256];
+				to_utf8(name, sizeof(name), r->Data.PTR.pNameHost);
+				hc_mdns_table_remove(name);
 			} else {
 				resolve_name(r->Data.PTR.pNameHost);
 			}
@@ -252,49 +220,14 @@ void hc_mdns_stop(void)
 		hc_sleep_ms(20);
 }
 
-static bool tag_in_list(const char *list, const char *tag)
-{
-	size_t n = strlen(tag);
-	if (n != 16)
-		return false;
-	for (const char *p = list; strlen(p) >= 16; p += 16)
-		if (_strnicmp(p, tag, 16) == 0)
-			return true;
-	return false;
-}
-
 int hc_mdns_find_all(const char *key, const char *value, struct hc_mdns_hit *out, int max)
 {
-	if (!hc_atomic_load(&mutex_ok) || !value || !*value || max <= 0)
-		return 0;
-	int n = 0;
-	uint64_t now = hc_time_ns();
-	bool by_tag = strcmp(key, "t") == 0;
-	hc_mutex_lock(&mutex);
-	for (int i = 0; i < MAX_ENTRIES && n < max; i++) {
-		struct entry *e = &entries[i];
-		if (!e->used || now - e->seen_ns > ENTRY_TTL_NS)
-			continue;
-		bool match = by_tag ? tag_in_list(e->t, value) : (e->pr[0] && strcmp(e->pr, value) == 0);
-		if (match) {
-			snprintf(out[n].ip, sizeof(out[n].ip), "%s", e->ip);
-			out[n].port = e->port;
-			n++;
-		}
-	}
-	hc_mutex_unlock(&mutex);
-	return n;
+	return hc_mdns_table_find(key, value, out, max, hc_time_ns());
 }
 
 void hc_mdns_forget(const char *ip, uint16_t port)
 {
-	if (!hc_atomic_load(&mutex_ok))
-		return;
-	hc_mutex_lock(&mutex);
-	for (int i = 0; i < MAX_ENTRIES; i++)
-		if (entries[i].used && entries[i].port == port && strcmp(entries[i].ip, ip) == 0)
-			entries[i].used = false;
-	hc_mutex_unlock(&mutex);
+	hc_mdns_table_forget(ip, port);
 }
 
 void hc_mdns_refresh(void)

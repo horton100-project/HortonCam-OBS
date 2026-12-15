@@ -61,6 +61,9 @@ struct hc_client {
 	uint64_t frames_decoded;
 	uint64_t last_stats_ns;
 	double rtt_ms;
+	/* a telefon által jelentett eldobott képkockák (torlódás-figyelmeztetéshez; csak a szál használja) */
+	long long last_dropped;
+	bool congestion_warned;
 
 	/* képirány (mutex védi: cfg_view, view_dirty, view_init) */
 	struct hc_view cfg_view;
@@ -85,6 +88,13 @@ struct hc_client {
 
 	/* a telefont egy másik kliens használja (mutex védi) */
 	bool in_use_elsewhere;
+
+	/* Az utolsó cím, ahol a párosított telefon elérhető volt (csak a szál használja): párosítás után és
+	 * újrakapcsolódáskor ezt próbáljuk először, nem várunk a felderítés következő körére.
+	 * Biztonsági szempontból közömbös: a telefont mindig a tanúsítványa azonosítja. */
+	bool have_last_good;
+	uint8_t last_good_fp[32];
+	struct hc_mdns_hit last_good;
 };
 
 /* ------------------------------------------------------------------ egy telefon = egy kliens
@@ -405,6 +415,16 @@ static void order_pair_hits(const hc_client *c, struct hc_mdns_hit *hits, int n)
 	}
 }
 
+static void remember_address(hc_client *c, const uint8_t fp[32], const char *ip, uint16_t port)
+{
+	memcpy(c->last_good_fp, fp, 32);
+	size_t n = strnlen(ip, sizeof(c->last_good.ip) - 1);
+	memcpy(c->last_good.ip, ip, n);
+	c->last_good.ip[n] = '\0';
+	c->last_good.port = port;
+	c->have_last_good = true;
+}
+
 static bool try_pair(hc_client *c, const char *ip, uint16_t port)
 {
 	struct hc_conn conn;
@@ -444,6 +464,7 @@ static bool try_pair(hc_client *c, const char *ip, uint16_t port)
 				json_decref(d);
 			}
 			save_pairing(c, conn.peer_fp, name);
+			remember_address(c, conn.peer_fp, ip, port);
 			hc_log(HC_LOG_INFO, "Sikeres párosítás: %s", name);
 			ok = true;
 		} else {
@@ -624,8 +645,28 @@ static void handle_config_ack(hc_client *c, const json_t *d)
 	c->got_keyframe = false;
 }
 
+/* A telefon nem tudja időben kiküldeni a képet: eldob képkockákat, és nő a késés.
+ * Ez szinte mindig a telefon hálózati kapcsolatán múlik – a naplóban érthetően jelezzük (kapcsolatonként egyszer). */
+static void check_congestion(hc_client *c, const json_t *d)
+{
+	if (!j_has_num(d, "dropped"))
+		return;
+	long long dropped = j_int(d, "dropped");
+	long long delta = dropped - c->last_dropped;
+	c->last_dropped = dropped;
+	if (delta >= 30 && !c->congestion_warned) {
+		hc_log(HC_LOG_WARNING,
+		       "%s: a telefon nem tudja időben kiküldeni a képet (%lld eldobott képkocka, késés %.0f ms). "
+		       "Ok lehet a gyenge vagy túlterhelt Wi-Fi, vagy a telefon hálózata akadt be (segíthet az eszköz "
+		       "újraindítása). Próbálj kisebb bitrátát vagy felbontást.",
+		       c->settings.name, delta, c->rtt_ms);
+		c->congestion_warned = true;
+	}
+}
+
 static void handle_status(hc_client *c, const json_t *d)
 {
+	check_congestion(c, d);
 	const json_t *view = json_object_get(d, "view");
 	if (json_is_object(view))
 		apply_phone_view(c, view);
@@ -743,6 +784,8 @@ static int run_session(hc_client *c, const struct hc_client_settings *st, const 
 	if (!hc_conn_open(&conn, c->id, ip, port, st->fp, &c->stop))
 		return conn.pin_failed ? -1 : 0;
 	hc_log(HC_LOG_INFO, "Titkosított kapcsolat: %s (%s:%u)", st->name, ip, port);
+	c->last_dropped = 0;
+	c->congestion_warned = false;
 
 	json_t *hello = json_object();
 	json_object_set_new(hello, "pv", json_integer(HC_PROTOCOL_VERSION));
@@ -886,17 +929,30 @@ static void *connection_thread(void *param)
 		set_in_use_elsewhere(c, false, st.name);
 
 		/* ---- párosított telefon keresése (napi azonosító: tegnap/ma/holnap, óraeltérés ellen) */
-		struct hc_mdns_hit hits[MAX_HITS * 3];
+		struct hc_mdns_hit hits[MAX_HITS * 3 + 1];
 		int n = 0;
+		bool first_is_last_good = false;
 		if (st.manual_valid) {
 			snprintf(hits[0].ip, sizeof(hits[0].ip), "%s", st.manual_ip);
 			hits[0].port = st.manual_port;
 			n = 1;
 		} else {
-			for (int d = 0; d <= 2 && n < MAX_HITS * 3; d++) {
+			if (c->have_last_good && memcmp(c->last_good_fp, st.fp, 32) == 0) {
+				hits[n++] = c->last_good; /* az utoljára működő cím elsőként */
+				first_is_last_good = true;
+			}
+			struct hc_mdns_hit found[MAX_HITS * 3];
+			int m = 0;
+			for (int d = 0; d <= 2 && m < MAX_HITS * 3; d++) {
 				char tag[17];
 				if (hc_day_tag(st.fp, c->id->fingerprint, d == 0 ? 0 : (d == 1 ? -1 : 1), tag))
-					n += hc_mdns_find_all("t", tag, hits + n, MAX_HITS * 3 - n);
+					m += hc_mdns_find_all("t", tag, found + m, MAX_HITS * 3 - m);
+			}
+			for (int i = 0; i < m; i++) {
+				bool dup = first_is_last_good && found[i].port == hits[0].port &&
+					   strcmp(found[i].ip, hits[0].ip) == 0;
+				if (!dup)
+					hits[n++] = found[i];
 			}
 		}
 		bool connected = false;
@@ -905,13 +961,17 @@ static void *connection_thread(void *param)
 			int r = run_session(c, &st, hits[i].ip, hits[i].port);
 			if (r < 0 && !st.manual_valid)
 				hc_mdns_forget(hits[i].ip, hits[i].port); /* hamis hirdetés: ne próbáljuk újra */
+			if (r <= 0 && i == 0 && first_is_last_good)
+				c->have_last_good = false; /* a telefon már nem itt van (pl. új IP-cím): felderítés */
+			if (r > 0 && !st.manual_valid)
+				remember_address(c, st.fp, hits[i].ip, hits[i].port);
 			if (r > 0) {
 				connected = true;
 				if (hc_time_ns() - start > 10000000000ULL)
 					backoff_ms = 1000;
 			}
 		}
-		if (!n)
+		if (!n || (n == 1 && first_is_last_good && !connected))
 			hc_mdns_refresh();
 		wait_ms(c, backoff_ms);
 		backoff_ms = backoff_ms >= 8000 ? 10000 : backoff_ms * 2;
