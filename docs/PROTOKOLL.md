@@ -49,6 +49,13 @@ A telefont mindig az ujjlenyomata azonosítja, nem az IP-címe vagy a neve (tesz
 6. Mindkét oldal elmenti a másik ujjlenyomatát (kulcsrögzítés), a titkot eldobja.
 7. Hibás próbálkozás esetén a párosítási mód azonnal megszűnik, újra be kell olvasni a QR-t.
 
+A kapcsolat típusát a gép **első üzenete** dönti el (a gép mindkét esetben azonnal küld): `PAIR_PROOF` = párosítás,
+minden más (`HELLO`) = közvetítés. Így egy már párosított gép újrapárosítása nem bontja a gép futó közvetítését.
+Ha a gép párosításkor nem `PAIR_OK`-ot kap (a telefonon még nyitva a jóváhagyó ablak, vagy régebbi app), az
+várakozás, nem hiba – újrapróbálja. Hibásnak csak a rossz HMAC-ú `PAIR_OK` számít.
+Egy gépen belül egy telefont egyszerre egy forrás használ; sikeres (újra)párosítás után a telefon az új forráshoz
+kerül, a régi forrás jelzi, hogy a telefont egy másik forrás használja.
+
 Biztonsági indoklás: a titok 128 bites, nem találgatható. A közbeékelődő támadó nem tud
 a gép kulcsával TLS-t felépíteni, és a titkot sem ismeri.
 
@@ -56,7 +63,7 @@ a gép kulcsával TLS-t felépíteni, és a titkot sem ismeri.
 
 - Kölcsönös TLS 1.3, mindkét oldal csak a rögzített ujjlenyomatot fogadja el. A gép az ujjlenyomatot már a
   kézfogás közben ellenőrzi (idegen tanúsítványnál a saját tanúsítványát el sem küldi), és utána is.
-- A telefon: egyszerre legfeljebb 4 még nem hitelesített kapcsolat, a kézfogás teljes időkorlátja 5 s; a kamerát
+- A telefon: egyszerre legfeljebb 8 még nem hitelesített kapcsolat (címenként 2), a kézfogás teljes időkorlátja 5 s; a kamerát
   csak hitelesített, párosított gép foglalhatja le. Ugyanaz a gép újrakapcsolódáskor átveszi a saját régi
   kapcsolatát, más gép nem.
 - Időkorlátok: tétlenség 15 s (PING 2 s-onként), küldés 3 s (gépoldal).

@@ -1,12 +1,11 @@
 /*
- * Horton Cam – TLS 1.3 kapcsolat (mbedTLS), ujjlenyomat-rögzítéssel
+ * Horton Cam mag – TLS 1.3 kapcsolat (mbedTLS), ujjlenyomat-rögzítéssel
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #include "hc-conn.h"
 #include "hc-proto.h"
 
-#include <obs-module.h>
-#include <plugin-support.h>
+#include "hc-platform.h"
 #include <mbedtls/sha256.h>
 #include <mbedtls/error.h>
 #include <mbedtls/net_sockets.h>
@@ -25,26 +24,30 @@
 static int bio_send(void *ctx, const unsigned char *buf, size_t len)
 {
 	struct hc_conn *c = ctx;
-	int r = send(c->sock, (const char *)buf, (int)(len > INT32_MAX ? INT32_MAX : len), 0);
-	if (r == SOCKET_ERROR)
-		return WSAGetLastError() == WSAEWOULDBLOCK ? MBEDTLS_ERR_SSL_WANT_WRITE : MBEDTLS_ERR_NET_SEND_FAILED;
+	int r = hc_sock_send(c->sock, buf, len);
+	if (r == HC_IO_WOULD_BLOCK)
+		return MBEDTLS_ERR_SSL_WANT_WRITE;
+	if (r < 0)
+		return MBEDTLS_ERR_NET_SEND_FAILED;
 	return r;
 }
 
 static int bio_recv(void *ctx, unsigned char *buf, size_t len)
 {
 	struct hc_conn *c = ctx;
-	int r = recv(c->sock, (char *)buf, (int)(len > INT32_MAX ? INT32_MAX : len), 0);
+	int r = hc_sock_recv(c->sock, buf, len);
 	if (r == 0)
 		return MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY;
-	if (r == SOCKET_ERROR)
-		return WSAGetLastError() == WSAEWOULDBLOCK ? MBEDTLS_ERR_SSL_WANT_READ : MBEDTLS_ERR_NET_RECV_FAILED;
+	if (r == HC_IO_WOULD_BLOCK)
+		return MBEDTLS_ERR_SSL_WANT_READ;
+	if (r < 0)
+		return MBEDTLS_ERR_NET_RECV_FAILED;
 	return r;
 }
 
 static int rng(void *ctx, unsigned char *out, size_t len)
 {
-	UNUSED_PARAMETER(ctx);
+	(void)ctx;
 	return hc_random(out, len) ? 0 : -1;
 }
 
@@ -80,6 +83,7 @@ bool hc_conn_open(struct hc_conn *c, const struct hc_identity *id, const char *i
 	memset(c, 0, sizeof(*c));
 	c->sock = HC_INVALID_SOCKET;
 	c->expected_fp = expected_fp;
+	c->stop = stop;
 	mbedtls_ssl_init(&c->ssl);
 	mbedtls_ssl_config_init(&c->conf);
 
@@ -104,20 +108,19 @@ bool hc_conn_open(struct hc_conn *c, const struct hc_identity *id, const char *i
 	mbedtls_ssl_set_verify(&c->ssl, verify_pin, c);
 
 	/* Kézfogás időkorláttal (10 mp). */
-	u_long nonblock = 1;
-	ioctlsocket(c->sock, FIONBIO, &nonblock);
+	hc_sock_set_nonblock(c->sock, true);
 	int waited = 0, r;
 	while ((r = mbedtls_ssl_handshake(&c->ssl)) != 0) {
 		if (r != MBEDTLS_ERR_SSL_WANT_READ && r != MBEDTLS_ERR_SSL_WANT_WRITE) {
 			if (c->pin_failed) {
-				obs_log(LOG_ERROR,
+				hc_log(HC_LOG_ERROR,
 					"A(z) %s:%u címen NEM a párosított telefon jelentkezett – kapcsolat elutasítva", ip,
 					port);
 				goto fail;
 			}
 			char err[128];
 			mbedtls_strerror(r, err, sizeof(err));
-			obs_log(LOG_WARNING, "TLS kézfogás sikertelen (%s:%u): %s", ip, port, err);
+			hc_log(HC_LOG_WARNING, "TLS kézfogás sikertelen (%s:%u): %s", ip, port, err);
 			goto fail;
 		}
 		if ((stop && *stop) || waited >= 10000)
@@ -125,8 +128,7 @@ bool hc_conn_open(struct hc_conn *c, const struct hc_identity *id, const char *i
 		hc_wait_readable(c->sock, 50);
 		waited += 50;
 	}
-	nonblock = 0;
-	ioctlsocket(c->sock, FIONBIO, &nonblock);
+	/* A socket nem blokkoló marad: lásd hc-conn.h. */
 
 	const mbedtls_x509_crt *peer = mbedtls_ssl_get_peer_cert(&c->ssl);
 	if (!peer)
@@ -139,7 +141,7 @@ bool hc_conn_open(struct hc_conn *c, const struct hc_identity *id, const char *i
 			diff |= (uint8_t)(c->peer_fp[i] ^ expected_fp[i]);
 		if (diff != 0) {
 			c->pin_failed = true;
-			obs_log(LOG_ERROR, "A telefon tanúsítványa NEM egyezik a párosítottal (%s:%u) – kapcsolat elutasítva",
+			hc_log(HC_LOG_ERROR, "A telefon tanúsítványa NEM egyezik a párosítottal (%s:%u) – kapcsolat elutasítva",
 				ip, port);
 			goto fail;
 		}
@@ -169,32 +171,36 @@ int hc_conn_wait(struct hc_conn *c, int timeout_ms)
 	return hc_wait_readable(c->sock, timeout_ms);
 }
 
+#define READ_STALL_NS (15ULL * 1000000000ULL)
+#define WRITE_STALL_NS (5ULL * 1000000000ULL)
+
+/* Valós időben mérünk: a csepegtetett adat (olvasható jelzés, de nincs kész rekord) nem számít haladásnak. */
 bool hc_conn_read(struct hc_conn *c, uint8_t *buf, size_t len, volatile bool *stop)
 {
 	size_t got = 0;
-	int idle_ms = 0;
+	uint64_t last_progress = hc_time_ns();
 	while (got < len) {
 		if (stop && *stop)
 			return false;
-		if (mbedtls_ssl_get_bytes_avail(&c->ssl) == 0) {
-			int w = hc_wait_readable(c->sock, 200);
-			if (w < 0)
-				return false;
-			if (w == 0) {
-				idle_ms += 200;
-				if (idle_ms >= 15000)
-					return false;
-				continue;
-			}
-		}
-		idle_ms = 0;
+		if (hc_time_ns() - last_progress > READ_STALL_NS)
+			return false; /* egy üzenet közepén elakadt a kapcsolat */
 		int r = mbedtls_ssl_read(&c->ssl, buf + got, len - got);
-		if (r == MBEDTLS_ERR_SSL_WANT_READ || r == MBEDTLS_ERR_SSL_WANT_WRITE ||
-		    r == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET)
+		if (r > 0) {
+			got += (size_t)r;
+			last_progress = hc_time_ns();
 			continue;
-		if (r <= 0)
-			return false;
-		got += (size_t)r;
+		}
+		if (r == MBEDTLS_ERR_SSL_WANT_READ || r == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET) {
+			if (hc_wait_readable(c->sock, 200) < 0)
+				return false;
+			continue;
+		}
+		if (r == MBEDTLS_ERR_SSL_WANT_WRITE) {
+			if (hc_wait_writable(c->sock, 200) < 0)
+				return false;
+			continue;
+		}
+		return false; /* bontás vagy hiba */
 	}
 	return true;
 }
@@ -202,13 +208,29 @@ bool hc_conn_read(struct hc_conn *c, uint8_t *buf, size_t len, volatile bool *st
 static bool write_all(struct hc_conn *c, const uint8_t *data, size_t len)
 {
 	size_t sent = 0;
+	uint64_t last_progress = hc_time_ns();
 	while (sent < len) {
-		int r = mbedtls_ssl_write(&c->ssl, data + sent, len - sent);
-		if (r == MBEDTLS_ERR_SSL_WANT_READ || r == MBEDTLS_ERR_SSL_WANT_WRITE)
-			continue;
-		if (r <= 0)
+		if (c->stop && *c->stop)
 			return false;
-		sent += (size_t)r;
+		if (hc_time_ns() - last_progress > WRITE_STALL_NS)
+			return false; /* a telefon nem olvas: ne akadjon el a szál */
+		int r = mbedtls_ssl_write(&c->ssl, data + sent, len - sent);
+		if (r > 0) {
+			sent += (size_t)r;
+			last_progress = hc_time_ns();
+			continue;
+		}
+		if (r == MBEDTLS_ERR_SSL_WANT_WRITE) {
+			if (hc_wait_writable(c->sock, 200) < 0)
+				return false;
+			continue;
+		}
+		if (r == MBEDTLS_ERR_SSL_WANT_READ) {
+			if (hc_wait_readable(c->sock, 200) < 0)
+				return false;
+			continue;
+		}
+		return false;
 	}
 	return true;
 }

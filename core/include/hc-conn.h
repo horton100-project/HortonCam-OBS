@@ -1,4 +1,7 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * Horton Cam mag – TLS 1.3 kapcsolat a telefonhoz
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
 #pragma once
 
 #include "hc-net.h"
@@ -14,6 +17,7 @@ struct hc_conn {
 	const uint8_t *expected_fp; /* a kézfogás közbeni ellenőrzéshez */
 	bool open;
 	bool pin_failed;            /* a telefon tanúsítványa nem a párosított (pl. hamis mDNS-hirdetés) */
+	volatile bool *stop;        /* leállításjelző (a megnyitáskor kapott) */
 };
 
 /*
@@ -24,6 +28,10 @@ bool hc_conn_open(struct hc_conn *c, const struct hc_identity *id, const char *i
 		  const uint8_t expected_fp[32], volatile bool *stop);
 void hc_conn_close(struct hc_conn *c);
 
+/*
+ * A socket a kézfogás után is nem blokkoló: egy félbeszakadt TLS-rekord (pl. a telefon épp küldés közben
+ * esik le a Wi-Fi-ről) nem akaszthatja meg a szálat. Olvasás/írás: 15 s / 5 s előrehaladás nélkül = hiba.
+ */
 /* 1 = olvasható adat van, 0 = időtúllépés, -1 = hiba */
 int hc_conn_wait(struct hc_conn *c, int timeout_ms);
 bool hc_conn_read(struct hc_conn *c, uint8_t *buf, size_t len, volatile bool *stop);

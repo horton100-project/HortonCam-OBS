@@ -1,15 +1,28 @@
 /*
- * Horton Cam – videódekóder (FFmpeg, D3D11VA hardveres gyorsítással)
+ * Horton Cam mag – videódekóder (FFmpeg)
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #include "hc-decoder.h"
+#include "hc-platform.h"
 
 #include <libavcodec/avcodec.h>
 #include <libavutil/hwcontext.h>
 #include <libavutil/pixdesc.h>
-#include <util/bmem.h>
-#include <util/platform.h>
-#include <plugin-support.h>
+#include <stdlib.h>
+
+#if defined(_WIN32)
+#define HC_HW_TYPE AV_HWDEVICE_TYPE_D3D11VA
+#define HC_HW_FMT AV_PIX_FMT_D3D11
+#define HC_HW_NAME "D3D11VA"
+#elif defined(__APPLE__)
+#define HC_HW_TYPE AV_HWDEVICE_TYPE_VIDEOTOOLBOX
+#define HC_HW_FMT AV_PIX_FMT_VIDEOTOOLBOX
+#define HC_HW_NAME "VideoToolbox"
+#else
+#define HC_HW_TYPE AV_HWDEVICE_TYPE_VAAPI
+#define HC_HW_FMT AV_PIX_FMT_VAAPI
+#define HC_HW_NAME "VAAPI"
+#endif
 
 struct hc_decoder {
 	AVCodecContext *ctx;
@@ -25,12 +38,12 @@ struct hc_decoder {
 
 static enum AVPixelFormat get_hw_format(AVCodecContext *ctx, const enum AVPixelFormat *fmts)
 {
-	UNUSED_PARAMETER(ctx);
+	(void)ctx;
 	for (const enum AVPixelFormat *p = fmts; *p != AV_PIX_FMT_NONE; p++) {
-		if (*p == AV_PIX_FMT_D3D11)
+		if (*p == HC_HW_FMT)
 			return *p;
 	}
-	/* Nincs D3D11 formátum: az első szoftveres formátum. */
+	/* Nincs hardveres formátum: az első szoftveres formátum. */
 	for (const enum AVPixelFormat *p = fmts; *p != AV_PIX_FMT_NONE; p++) {
 		const AVPixFmtDescriptor *desc = av_pix_fmt_desc_get(*p);
 		if (desc && !(desc->flags & AV_PIX_FMT_FLAG_HWACCEL))
@@ -64,19 +77,21 @@ hc_decoder *hc_decoder_create(bool hevc)
 {
 	const AVCodec *codec = avcodec_find_decoder(hevc ? AV_CODEC_ID_HEVC : AV_CODEC_ID_H264);
 	if (!codec) {
-		obs_log(LOG_ERROR, "Nincs %s dekóder az FFmpeg-ben", hevc ? "HEVC" : "H.264");
+		hc_log(HC_LOG_ERROR, "Nincs %s dekóder az FFmpeg-ben", hevc ? "HEVC" : "H.264");
 		return NULL;
 	}
 
-	hc_decoder *d = bzalloc(sizeof(*d));
+	hc_decoder *d = calloc(1, sizeof(*d));
+	if (!d)
+		return NULL;
 	d->hevc = hevc;
 
-	if (av_hwdevice_ctx_create(&d->hw_device, AV_HWDEVICE_TYPE_D3D11VA, NULL, NULL, 0) >= 0) {
+	if (av_hwdevice_ctx_create(&d->hw_device, HC_HW_TYPE, NULL, NULL, 0) >= 0) {
 		d->ctx = open_ctx(codec, d->hw_device);
 		d->hw = d->ctx != NULL;
 	}
 	if (!d->ctx) {
-		obs_log(LOG_WARNING, "Hardveres dekódolás nem elérhető, szoftveres dekódolás");
+		hc_log(HC_LOG_WARNING, "Hardveres dekódolás nem elérhető, szoftveres dekódolás");
 		if (d->hw_device)
 			av_buffer_unref(&d->hw_device);
 		d->ctx = open_ctx(codec, NULL);
@@ -88,7 +103,8 @@ hc_decoder *hc_decoder_create(bool hevc)
 		hc_decoder_destroy(d);
 		return NULL;
 	}
-	obs_log(LOG_INFO, "Dekóder: %s, %s", hevc ? "H.265" : "H.264", d->hw ? "hardveres (D3D11VA)" : "szoftveres");
+	hc_log(HC_LOG_INFO, "Dekóder: %s, %s", hevc ? "H.265" : "H.264",
+	       d->hw ? "hardveres (" HC_HW_NAME ")" : "szoftveres");
 	return d;
 }
 
@@ -102,7 +118,7 @@ void hc_decoder_destroy(hc_decoder *d)
 	avcodec_free_context(&d->ctx);
 	if (d->hw_device)
 		av_buffer_unref(&d->hw_device);
-	bfree(d);
+	free(d);
 }
 
 bool hc_decoder_is_hevc(const hc_decoder *d)
@@ -123,36 +139,31 @@ void hc_decoder_set_limit(hc_decoder *d, int width, int height)
 	d->max_h = height + 64;
 }
 
-static void output_frame(AVFrame *f, obs_source_t *source)
+static void output_frame(AVFrame *f, int64_t pts_us, hc_frame_cb cb, void *cb_ctx)
 {
 	if (f->format != AV_PIX_FMT_NV12 && f->format != AV_PIX_FMT_YUV420P && f->format != AV_PIX_FMT_YUVJ420P)
 		return;
+	if (f->width <= 0 || f->height <= 0)
+		return;
 
-	struct obs_source_frame out = {0};
+	struct hc_frame out = {0};
 	out.width = (uint32_t)f->width;
 	out.height = (uint32_t)f->height;
-	out.timestamp = os_gettime_ns();
+	out.format = f->format == AV_PIX_FMT_NV12 ? HC_PIX_NV12 : HC_PIX_I420;
 	for (int i = 0; i < 3 && f->data[i]; i++) {
 		out.data[i] = f->data[i];
 		out.linesize[i] = (uint32_t)f->linesize[i];
 	}
-	out.format = f->format == AV_PIX_FMT_NV12 ? VIDEO_FORMAT_NV12 : VIDEO_FORMAT_I420;
-
-	bool full = f->color_range == AVCOL_RANGE_JPEG || f->format == AV_PIX_FMT_YUVJ420P;
-	enum video_colorspace cs = (f->colorspace == AVCOL_SPC_BT470BG || f->colorspace == AVCOL_SPC_SMPTE170M)
-					   ? VIDEO_CS_601
-					   : VIDEO_CS_709;
-	enum video_range_type range = full ? VIDEO_RANGE_FULL : VIDEO_RANGE_PARTIAL;
-	video_format_get_parameters_for_format(cs, range, out.format, out.color_matrix, out.color_range_min,
-					       out.color_range_max);
-	out.full_range = full;
-	obs_source_output_video(source, &out);
+	out.full_range = f->color_range == AVCOL_RANGE_JPEG || f->format == AV_PIX_FMT_YUVJ420P;
+	out.bt601 = f->colorspace == AVCOL_SPC_BT470BG || f->colorspace == AVCOL_SPC_SMPTE170M;
+	out.pts_us = pts_us;
+	cb(cb_ctx, &out);
 }
 
-bool hc_decoder_decode(hc_decoder *d, const uint8_t *data, size_t size, int64_t pts_us, obs_source_t *source,
+bool hc_decoder_decode(hc_decoder *d, const uint8_t *data, size_t size, int64_t pts_us, hc_frame_cb cb, void *cb_ctx,
 		       uint64_t *frames_out)
 {
-	if (!d || !data || size == 0 || size > INT32_MAX)
+	if (!d || !data || size == 0 || size > INT32_MAX || !cb)
 		return false;
 
 	d->pkt->data = (uint8_t *)data;
@@ -172,7 +183,7 @@ bool hc_decoder_decode(hc_decoder *d, const uint8_t *data, size_t size, int64_t 
 			return false;
 
 		AVFrame *f = d->frame;
-		if (d->frame->format == AV_PIX_FMT_D3D11) {
+		if (d->frame->format == HC_HW_FMT) {
 			av_frame_unref(d->sw_frame);
 			if (av_hwframe_transfer_data(d->sw_frame, d->frame, 0) < 0) {
 				av_frame_unref(d->frame);
@@ -188,7 +199,7 @@ bool hc_decoder_decode(hc_decoder *d, const uint8_t *data, size_t size, int64_t 
 			av_frame_unref(d->frame);
 			return false; /* nem a bejelentett méret: eldobjuk, kulcskockát kérünk */
 		}
-		output_frame(f, source);
+		output_frame(f, d->frame->pts != AV_NOPTS_VALUE ? d->frame->pts : pts_us, cb, cb_ctx);
 		if (frames_out)
 			(*frames_out)++;
 		av_frame_unref(d->frame);

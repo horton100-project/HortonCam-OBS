@@ -1,5 +1,5 @@
 /*
- * Horton Cam – mDNS/DNS-SD felderítés (Windows DNS Service API, Windows 10 1809+)
+ * Horton Cam mag – mDNS/DNS-SD felderítés (Windows DNS Service API, Windows 10 1809+)
  * SPDX-License-Identifier: GPL-2.0-or-later
  *
  * A felderítés csak a telefon CÍMÉT adja; hogy valóban a párosított telefon-e,
@@ -12,12 +12,9 @@
 #include <windows.h>
 #include <windns.h>
 #include <ws2tcpip.h>
-#include <obs-module.h>
-#include <plugin-support.h>
-#include <util/threading.h>
-#include <util/platform.h>
-#include <util/bmem.h>
+#include "hc-platform.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define SERVICE_QUERY L"_hortoncam._tcp.local"
@@ -45,7 +42,7 @@ struct resolve_ctx {
 
 static struct entry entries[MAX_ENTRIES];
 static struct resolve_ctx *resolves[MAX_RESOLVES];
-static pthread_mutex_t mutex;
+static hc_mutex mutex;
 static volatile long mutex_ok;
 static DNS_SERVICE_CANCEL browse_cancel;
 static bool browsing;
@@ -95,9 +92,9 @@ static void store_instance(PDNS_SERVICE_INSTANCE inst)
 		else if (wcscmp(k, L"pr") == 0)
 			copy_ascii(e.pr, sizeof(e.pr), v);
 	}
-	e.seen_ns = os_gettime_ns();
+	e.seen_ns = hc_time_ns();
 
-	pthread_mutex_lock(&mutex);
+	hc_mutex_lock(&mutex);
 	int slot = -1, oldest = 0;
 	for (int i = 0; i < MAX_ENTRIES; i++) {
 		if (entries[i].used && wcscmp(entries[i].instance, e.instance) == 0) {
@@ -112,7 +109,7 @@ static void store_instance(PDNS_SERVICE_INSTANCE inst)
 	if (slot < 0)
 		slot = oldest;
 	entries[slot] = e;
-	pthread_mutex_unlock(&mutex);
+	hc_mutex_unlock(&mutex);
 }
 
 static void WINAPI resolve_done(DWORD status, PVOID ctx, PDNS_SERVICE_INSTANCE inst)
@@ -122,30 +119,32 @@ static void WINAPI resolve_done(DWORD status, PVOID ctx, PDNS_SERVICE_INSTANCE i
 		store_instance(inst);
 	if (inst)
 		DnsServiceFreeInstance(inst);
-	pthread_mutex_lock(&mutex);
+	hc_mutex_lock(&mutex);
 	for (int i = 0; i < MAX_RESOLVES; i++)
 		if (resolves[i] == rc)
 			resolves[i] = NULL;
-	pthread_mutex_unlock(&mutex);
-	bfree(rc);
-	os_atomic_dec_long(&outstanding);
+	hc_mutex_unlock(&mutex);
+	free(rc);
+	hc_atomic_dec(&outstanding);
 }
 
 static void resolve_name(const wchar_t *name)
 {
-	struct resolve_ctx *rc = bzalloc(sizeof(*rc));
+	struct resolve_ctx *rc = calloc(1, sizeof(*rc));
+	if (!rc)
+		return;
 	wcsncpy_s(rc->name, 256, name, _TRUNCATE);
 
-	pthread_mutex_lock(&mutex);
+	hc_mutex_lock(&mutex);
 	int slot = -1;
 	for (int i = 0; i < MAX_RESOLVES && slot < 0; i++)
 		if (!resolves[i])
 			slot = i;
 	if (slot >= 0)
 		resolves[slot] = rc;
-	pthread_mutex_unlock(&mutex);
+	hc_mutex_unlock(&mutex);
 	if (slot < 0) {
-		bfree(rc); /* túl sok egyszerre (pl. elárasztás): ezt kihagyjuk */
+		free(rc); /* túl sok egyszerre (pl. elárasztás): ezt kihagyjuk */
 		return;
 	}
 
@@ -155,34 +154,34 @@ static void resolve_name(const wchar_t *name)
 	req.QueryName = rc->name;
 	req.pResolveCompletionCallback = resolve_done;
 	req.pQueryContext = rc;
-	os_atomic_inc_long(&outstanding);
+	hc_atomic_inc(&outstanding);
 	if (DnsServiceResolve(&req, &rc->cancel) != DNS_REQUEST_PENDING) {
 		/* nem indult el: a visszahívás sem fog lefutni */
-		pthread_mutex_lock(&mutex);
+		hc_mutex_lock(&mutex);
 		resolves[slot] = NULL;
-		pthread_mutex_unlock(&mutex);
-		bfree(rc);
-		os_atomic_dec_long(&outstanding);
+		hc_mutex_unlock(&mutex);
+		free(rc);
+		hc_atomic_dec(&outstanding);
 		return;
 	}
-	pthread_mutex_lock(&mutex);
+	hc_mutex_lock(&mutex);
 	if (resolves[slot] == rc)
 		rc->active = true;
-	pthread_mutex_unlock(&mutex);
+	hc_mutex_unlock(&mutex);
 }
 
 static void WINAPI browse_cb(DWORD status, PVOID ctx, PDNS_RECORD records)
 {
-	UNUSED_PARAMETER(ctx);
+	(void)ctx;
 	if (status == ERROR_SUCCESS && !stopping) {
 		for (PDNS_RECORD r = records; r; r = r->pNext) {
 			if (r->wType != DNS_TYPE_PTR || !r->Data.PTR.pNameHost)
 				continue;
 			if (r->dwTtl == 0) {
 				/* „Viszlát” üzenet: a telefon leállt, töröljük. */
-				pthread_mutex_lock(&mutex);
+				hc_mutex_lock(&mutex);
 				remove_instance_locked(r->Data.PTR.pNameHost);
-				pthread_mutex_unlock(&mutex);
+				hc_mutex_unlock(&mutex);
 			} else {
 				resolve_name(r->Data.PTR.pNameHost);
 			}
@@ -194,18 +193,18 @@ static void WINAPI browse_cb(DWORD status, PVOID ctx, PDNS_RECORD records)
 
 static void ensure_mutex(void)
 {
-	if (os_atomic_load_long(&mutex_ok))
+	if (hc_atomic_load(&mutex_ok))
 		return;
-	pthread_mutex_init(&mutex, NULL);
-	os_atomic_set_long(&mutex_ok, 1);
+	hc_mutex_init(&mutex);
+	hc_atomic_set(&mutex_ok, 1);
 }
 
 bool hc_mdns_start(void)
 {
 	ensure_mutex(); /* első hívás: a modul betöltésekor, egy szálon */
-	pthread_mutex_lock(&mutex);
+	hc_mutex_lock(&mutex);
 	if (browsing) {
-		pthread_mutex_unlock(&mutex);
+		hc_mutex_unlock(&mutex);
 		return true;
 	}
 	stopping = false;
@@ -217,16 +216,16 @@ bool hc_mdns_start(void)
 	req.pQueryContext = NULL;
 	DNS_STATUS s = DnsServiceBrowse(&req, &browse_cancel);
 	browsing = (s == DNS_REQUEST_PENDING);
-	last_browse_ns = os_gettime_ns();
-	pthread_mutex_unlock(&mutex);
+	last_browse_ns = hc_time_ns();
+	hc_mutex_unlock(&mutex);
 	if (!browsing)
-		obs_log(LOG_WARNING, "mDNS-felderítés nem indult (%ld) – kézi cím megadása szükséges", (long)s);
+		hc_log(HC_LOG_WARNING, "mDNS-felderítés nem indult (%ld) – kézi cím megadása szükséges", (long)s);
 	return browsing;
 }
 
 void hc_mdns_stop(void)
 {
-	if (!os_atomic_load_long(&mutex_ok))
+	if (!hc_atomic_load(&mutex_ok))
 		return;
 	stopping = true;
 	/* A visszavonásokat a zár NÉLKÜL hívjuk (a visszahívás ugyanezt a zárat kéri). */
@@ -234,7 +233,7 @@ void hc_mdns_stop(void)
 	bool had_browse = false;
 	DNS_SERVICE_CANCEL rcs[MAX_RESOLVES];
 	int nrc = 0;
-	pthread_mutex_lock(&mutex);
+	hc_mutex_lock(&mutex);
 	if (browsing) {
 		bc = browse_cancel;
 		had_browse = true;
@@ -243,14 +242,14 @@ void hc_mdns_stop(void)
 	for (int i = 0; i < MAX_RESOLVES; i++)
 		if (resolves[i] && resolves[i]->active)
 			rcs[nrc++] = resolves[i]->cancel;
-	pthread_mutex_unlock(&mutex);
+	hc_mutex_unlock(&mutex);
 	if (had_browse)
 		DnsServiceBrowseCancel(&bc);
 	for (int i = 0; i < nrc; i++)
 		DnsServiceResolveCancel(&rcs[i]);
 	/* A visszahívások befejezését megvárjuk (legfeljebb 2 mp), hogy kilépéskor ne fussanak a modul után. */
-	for (int w = 0; w < 2000 && os_atomic_load_long(&outstanding) > 0; w += 20)
-		os_sleep_ms(20);
+	for (int w = 0; w < 2000 && hc_atomic_load(&outstanding) > 0; w += 20)
+		hc_sleep_ms(20);
 }
 
 static bool tag_in_list(const char *list, const char *tag)
@@ -266,12 +265,12 @@ static bool tag_in_list(const char *list, const char *tag)
 
 int hc_mdns_find_all(const char *key, const char *value, struct hc_mdns_hit *out, int max)
 {
-	if (!os_atomic_load_long(&mutex_ok) || !value || !*value || max <= 0)
+	if (!hc_atomic_load(&mutex_ok) || !value || !*value || max <= 0)
 		return 0;
 	int n = 0;
-	uint64_t now = os_gettime_ns();
+	uint64_t now = hc_time_ns();
 	bool by_tag = strcmp(key, "t") == 0;
-	pthread_mutex_lock(&mutex);
+	hc_mutex_lock(&mutex);
 	for (int i = 0; i < MAX_ENTRIES && n < max; i++) {
 		struct entry *e = &entries[i];
 		if (!e->used || now - e->seen_ns > ENTRY_TTL_NS)
@@ -283,35 +282,35 @@ int hc_mdns_find_all(const char *key, const char *value, struct hc_mdns_hit *out
 			n++;
 		}
 	}
-	pthread_mutex_unlock(&mutex);
+	hc_mutex_unlock(&mutex);
 	return n;
 }
 
 void hc_mdns_forget(const char *ip, uint16_t port)
 {
-	if (!os_atomic_load_long(&mutex_ok))
+	if (!hc_atomic_load(&mutex_ok))
 		return;
-	pthread_mutex_lock(&mutex);
+	hc_mutex_lock(&mutex);
 	for (int i = 0; i < MAX_ENTRIES; i++)
 		if (entries[i].used && entries[i].port == port && strcmp(entries[i].ip, ip) == 0)
 			entries[i].used = false;
-	pthread_mutex_unlock(&mutex);
+	hc_mutex_unlock(&mutex);
 }
 
 void hc_mdns_refresh(void)
 {
 	/* Új keresés indítása (legfeljebb 15 mp-enként), hogy a frissen bekapcsolt telefonok is látszódjanak. */
 	static volatile long busy = 0;
-	if (!os_atomic_load_long(&mutex_ok))
+	if (!hc_atomic_load(&mutex_ok))
 		return;
-	pthread_mutex_lock(&mutex);
-	bool too_soon = os_gettime_ns() - last_browse_ns < REBROWSE_MIN_NS;
-	pthread_mutex_unlock(&mutex);
+	hc_mutex_lock(&mutex);
+	bool too_soon = hc_time_ns() - last_browse_ns < REBROWSE_MIN_NS;
+	hc_mutex_unlock(&mutex);
 	if (too_soon)
 		return;
-	if (!os_atomic_compare_swap_long(&busy, 0, 1))
+	if (!hc_atomic_cas(&busy, 0, 1))
 		return; /* egy másik forrás szála épp frissít */
 	hc_mdns_stop();
 	hc_mdns_start();
-	os_atomic_set_long(&busy, 0);
+	hc_atomic_set(&busy, 0);
 }

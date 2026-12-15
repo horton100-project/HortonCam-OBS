@@ -38,8 +38,8 @@
     },
     "name": "horton-cam",
     "displayName": "Horton Cam",
-    "version": "0.1.0",
-    "author": "Your Name Here",
-    "website": "https://example.com",
-    "email": "me@example.com"
+    "version": "0.2.0",
+    "author": "horton100-project",
+    "website": "https://github.com/horton100-project/HortonCam-OBS",
+    "email": "horton100gaming@gmail.com"
 }

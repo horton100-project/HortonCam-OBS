@@ -1,9 +1,16 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * Horton Cam mag – a telefonok felderítése (mDNS/DNS-SD, _hortoncam._tcp)
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
 #pragma once
 
 #include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 /* A hálózaton hirdetett Horton Cam telefonok (_hortoncam._tcp) figyelése. */
 bool hc_mdns_start(void);
@@ -26,3 +33,7 @@ int hc_mdns_find_all(const char *key, const char *value, struct hc_mdns_hit *out
 void hc_mdns_forget(const char *ip, uint16_t port);
 
 void hc_mdns_refresh(void);
+
+#ifdef __cplusplus
+}
+#endif

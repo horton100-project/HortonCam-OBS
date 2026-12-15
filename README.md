@@ -46,6 +46,22 @@ cmake --build --preset windows-x64
 The build downloads the OBS sources/dependencies and **Mbed TLS 3.6.8** (checked with a SHA-256 hash).
 Mbed TLS is built into the plugin statically and thread-safe; the older copy shipped with OBS is not used.
 
+### Project layout
+
+- `core/` – **hortoncam-core**, a portable C library with no OBS dependency: protocol, mutual TLS 1.3, QR pairing,
+  machine identity, discovery, decoding and the connection engine (`hc-client.h`). Platform code lives in
+  `core/src/platform/` (Windows today; POSIX parts are in place for the planned Linux/macOS versions).
+  The planned Horton Cam Desktop (virtual camera for Teams/Zoom) will use the same library.
+- `src/` – the OBS plugin itself: source, settings, rendering (rotation/mirroring) and the pairing QR image.
+
+The core has its own tests (Linux/macOS), including a full pairing and streaming run against a simulated phone
+over real TLS 1.3:
+
+```
+cmake -S core -B build-core -DHC_CORE_TESTS=ON -DHC_CORE_DECODER=OFF
+cmake --build build-core && ctest --test-dir build-core --output-on-failure
+```
+
 ## Security
 
 - The PC always connects to the phone; the PC opens no listening port.

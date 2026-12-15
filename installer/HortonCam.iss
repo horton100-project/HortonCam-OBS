@@ -3,7 +3,10 @@
 ; Fordítás: release.bat (a lefordított plugint az install\horton-cam mappából veszi)
 
 #ifndef AppVersion
-  #define AppVersion "0.1.0-beta"
+  #define AppVersion "0.2.0-beta"
+#endif
+#ifndef FileVersion
+  #define FileVersion "0.2.0.0"
 #endif
 
 [Setup]
@@ -34,7 +37,7 @@ OutputDir=..\..\release
 OutputBaseFilename=HortonCam-OBS-{#AppVersion}-setup
 Compression=lzma2
 SolidCompression=yes
-VersionInfoVersion=0.1.0.0
+VersionInfoVersion={#FileVersion}
 VersionInfoProductName=Horton Cam
 
 [Languages]
