@@ -1,0 +1,3 @@
+[submodule "core"]
+	path = core
+	url = https://github.com/horton100-project/HortonCam-Core.git
