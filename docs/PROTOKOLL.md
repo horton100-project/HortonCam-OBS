@@ -166,3 +166,12 @@ a gép a `CONFIG` `"pause": true` mezőjével (kapcsolódáskor) vagy `CONTROL {
 A telefon ilyenkor leállítja a kamerát és az enkódert, a kapcsolat (PING/STATUS) megmarad, a `STATUS` `"idle": true`.
 `CONTROL {"pause": false}`: a kamera újraindul (új `CONFIG_ACK`, kulcskockával kezdődő kép, ~1 mp).
 A régi telefon-app nem ismeri a mezőt, és tovább közvetít; az OBS-plugin nem kér készenlétet.
+
+## Több gép egy telefonon (átadás)
+
+A telefon egyszerre egy gépnek közvetít. A gép a `HELLO`-ban jelzi, ha pihen: `"pause": true` (készenlét).
+Új gép kapcsolódásakor, ha egy másik gép kapcsolata él:
+- ha a mostani pihen (`pause`), az új pedig nem: a telefon a régit `BYE {"code":"taken"}`-nel bontja, és az újat fogadja;
+- különben (a mostani közvetít, vagy az új is pihen): az újat `BYE {"code":"busy"}`-val utasítja el.
+A `busy` / `taken` BYE-t kapott gép csendben, 4 mp-enként újrapróbálja, és „a telefont egy másik program
+használja” állapotot mutat. Aki épp közvetít, attól soha senki nem veszi el a telefont.

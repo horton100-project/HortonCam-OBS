@@ -156,3 +156,10 @@ az ablak bezárása után, Teams). Kinézet a Horton SSH mintájára: 4 elrendez
 menet közben váltható, első megnyitáskor választó; téma (Windows szerint / sötét / világos), Horton acélkék kiemelőszín,
 állapotcímkék – tesztelve. Hátra: telepítő (admin: DLL + regisztráció),
 HortonCam-Core repó + submodule, kiadás scripttel, majd Linux (v4l2loopback) és macOS.
+
+## Első közös kiadás (2026-12-16)
+OBS-plugin 0.4.0-beta, Android-app 0.3.0-beta, Horton Cam Desktop 0.1.0-beta; a mag külön repóban (HortonCam-Core,
+submodule a pluginban és a Desktopban). Átadás a gépek között: a pihenő gép átadja a telefont, a közvetítőtől senki nem
+veszi el (BYE busy/taken, HELLO pause). Kiadás: egyetlen kiadas.bat (fordítás, Desktop-aláírás, feltöltés, kiadások).
+Még nyitott: valódi Teams-hívás + OBS egyszerre (a beállítások előnézetével tesztelve), Desktop önálló függőségei
+(most az OBS-plugin .deps mappáját használja), Linux/macOS Desktop.

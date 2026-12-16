@@ -33,6 +33,14 @@ if ! command -v obs >/dev/null 2>&1; then
 	exit 1
 fi
 
+if [ ! -f core/CMakeLists.txt ]; then
+	if [ -d .git ] && command -v git >/dev/null 2>&1; then
+		echo "A mag (core) submodule letoltese..."
+		git submodule update --init core
+	fi
+	[ -f core/CMakeLists.txt ] || { echo "Hianyzik a mag (core): git clone --recursive kell, vagy a teljes forras-csomag."; exit 1; }
+fi
+
 echo "1/4 Forditashoz szukseges csomagok (sudo jelszot kerhet)..."
 sudo apt-get install -y build-essential cmake ninja-build pkg-config git \
 	libavcodec-dev libavutil-dev libjansson-dev libavahi-client-dev libsimde-dev >>"$LOG" 2>&1
