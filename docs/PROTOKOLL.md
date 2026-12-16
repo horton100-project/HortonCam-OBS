@@ -98,8 +98,8 @@ Ismeretlen típus: figyelmen kívül hagyandó (előre kompatibilitás), kivéve
 | 0x11 | VIDEO_FRAME | tel → gép | 8 bájt PTS (µs) + képkocka; jelző bit0 = kulcskocka |
 | 0x20 | AUDIO_CONFIG | tel → gép | Opus konfiguráció |
 | 0x21 | AUDIO_FRAME | tel → gép | 8 bájt PTS (µs) + Opus csomag |
-| 0x30 | CONTROL | gép → tel | JSON: `keyframe`, `view` (képirány-kérés); később zoom, fókusz/expozíció zár, zseblámpa |
-| 0x31 | STATUS | tel → gép | JSON másodpercenként: akku %, töltés, hőmérséklet, `thermal`, `thermalStep`, `paused`, FPS, bitráta, eldobott kockák; változáskor azonnal: `view` |
+| 0x30 | CONTROL | gép → tel | JSON: `keyframe`, `view` (képirány-kérés), `pause` (készenlét); később zoom, fókusz/expozíció zár |
+| 0x31 | STATUS | tel → gép | JSON másodpercenként: akku %, töltés, hőmérséklet, `thermal`, `thermalStep`, `paused`, `idle`, FPS, bitráta, eldobott kockák; változáskor azonnal: `view` |
 | 0x40 | PING | ↔ | 8 bájt időbélyeg |
 | 0x41 | PONG | ↔ | a kapott időbélyeg vissza |
 | 0x50 | PAIR_PROOF | gép → tel | 32 bájt HMAC |
@@ -158,3 +158,11 @@ Megszűnt (2026-12-12): titkosítatlan kapcsolat nincs, a telefon csak párosít
 
 - Gép: mbedTLS 3.6 (TLS 1.3), a kulcs DPAPI-val titkosítva (`identity-key.bin`), mDNS: Windows DNS Service API.
 - Telefon: Android Keystore (EC P-256, nem exportálható), Conscrypt TLS 1.3, `needClientAuth`, QR: CameraX + ZXing.
+
+## Készenlét (`pause`)
+
+Ha a gépen senki nem nézi a képet (a Horton Cam Desktopban egy alkalmazás sem használja a virtuális kamerát),
+a gép a `CONFIG` `"pause": true` mezőjével (kapcsolódáskor) vagy `CONTROL {"pause": true}` üzenettel készenlétet kér.
+A telefon ilyenkor leállítja a kamerát és az enkódert, a kapcsolat (PING/STATUS) megmarad, a `STATUS` `"idle": true`.
+`CONTROL {"pause": false}`: a kamera újraindul (új `CONFIG_ACK`, kulcskockával kezdődő kép, ~1 mp).
+A régi telefon-app nem ismeri a mezőt, és tovább közvetít; az OBS-plugin nem kér készenlétet.

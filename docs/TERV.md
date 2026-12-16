@@ -138,3 +138,21 @@ Gép: Ryzen 7 7700, RX 6750 XT, Windows, OBS 33.
   A VM gyenge (2 mag): két 4K kép szoftveres dekódolását nem bírja – valódi Linuxos gépen is érdemes kipróbálni.
 - Új: párosítás után és újrakapcsolódáskor az utoljára működő címet próbálja először (nem vár 15–25 mp-et a felderítésre).
 - A build-linux.sh rootként nem fut (a plugin a futtató felhasználónak települ).
+
+## Horton Cam Desktop – állapot (2026-12-15)
+
+Döntések: 1080p 30 FPS virtuális kamera; telefononként egy tartós (System) kamera, 8 hely; saját gépazonosító;
+indítás a Windowszal a tálcára (kikapcsolható); álló kép alapból sávos, telefononként kitöltés (vágás);
+készenlét: ha 10 mp-ig egy app sem használja a kamerát, a telefon szünetel (`pause`, app 0.3.0-beta);
+élő előnézet csak amíg az ablak nyitva; a kameranév átnevezhető (alap: „Horton Cam - <telefon>”); magyar + angol felület.
+
+Kész és tesztelve (A55, Windows 11, Teams): kamera-DLL osztott memóriával (Global\HortonCamVCam0–7, csak SYSTEM,
+LocalService és interaktív felhasználók), „Indítsd el az appot” kép, újraindítás után is megmarad; natív réteg
+(párosítás, újracsatlakozás, méretezés/forgatás, állapotképek, készenlét, kitöltés); sima felhasználó is felveszi a kamerát.
+A mag tesztjei: 10 eset (új: készenlét, kapcsolat-jelző), sima + ASan/UBSan.
+
+Avalonia tálcás app: első változat tesztelve (párosítás, előnézet, átnevezés, képirány, kameraválasztás, készenlét
+az ablak bezárása után, Teams). Kinézet a Horton SSH mintájára: 4 elrendezés (Fluent, Kártyás, Kompakt, Klasszikus),
+menet közben váltható, első megnyitáskor választó; téma (Windows szerint / sötét / világos), Horton acélkék kiemelőszín,
+állapotcímkék – tesztelve. Hátra: telepítő (admin: DLL + regisztráció),
+HortonCam-Core repó + submodule, kiadás scripttel, majd Linux (v4l2loopback) és macOS.

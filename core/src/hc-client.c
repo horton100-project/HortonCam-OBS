@@ -69,6 +69,9 @@ struct hc_client {
 	struct hc_view cfg_view;
 	bool view_dirty;
 	bool view_init;
+	/* készenlét: senki nem nézi a képet, a telefon ne közvetítsen (hc_client_set_idle) */
+	volatile long idle;
+	volatile long connected; /* titkosított kapcsolat él a telefonnal */
 	/* a kirajzoláshoz (a telefon által jelentett tényleges érték) */
 	volatile long r_rot;
 	volatile long r_flip_h;
@@ -273,9 +276,11 @@ static void send_json(struct hc_conn *conn, uint8_t type, json_t *data)
 	free(json);
 }
 
-static void send_config(struct hc_conn *conn, const struct hc_client_settings *st)
+static void send_config(struct hc_conn *conn, const struct hc_client_settings *st, bool pause)
 {
 	json_t *d = json_object();
+	/* Készenlét: a régi telefon-app nem ismeri, figyelmen kívül hagyja (és közvetít). */
+	json_object_set_new(d, "pause", json_boolean(pause));
 	/* A kamerát a telefon tárolja; váltás: CONTROL. */
 	json_object_set_new(d, "width", json_integer(st->width));
 	json_object_set_new(d, "height", json_integer(st->height));
@@ -284,6 +289,12 @@ static void send_config(struct hc_conn *conn, const struct hc_client_settings *s
 	json_object_set_new(d, "bitrate", json_integer((json_int_t)st->bitrate_mbps * 1000000));
 	send_json(conn, HC_MSG_CONFIG, d);
 	json_decref(d);
+}
+
+static void send_pause(struct hc_conn *conn, bool pause)
+{
+	const char *msg = pause ? "{\"pause\":true}" : "{\"pause\":false}";
+	hc_conn_send_frame(conn, HC_MSG_CONTROL, 0, msg, (uint32_t)strlen(msg));
 }
 
 static void request_keyframe(struct hc_conn *conn)
@@ -784,6 +795,7 @@ static int run_session(hc_client *c, const struct hc_client_settings *st, const 
 	if (!hc_conn_open(&conn, c->id, ip, port, st->fp, &c->stop))
 		return conn.pin_failed ? -1 : 0;
 	hc_log(HC_LOG_INFO, "Titkosított kapcsolat: %s (%s:%u)", st->name, ip, port);
+	hc_atomic_set(&c->connected, 1);
 	c->last_dropped = 0;
 	c->congestion_warned = false;
 
@@ -792,7 +804,10 @@ static int run_session(hc_client *c, const struct hc_client_settings *st, const 
 	json_object_set_new(hello, "app", json_string(c->app));
 	send_json(&conn, HC_MSG_HELLO, hello);
 	json_decref(hello);
-	send_config(&conn, st);
+	bool idle_sent = hc_atomic_load(&c->idle) != 0;
+	send_config(&conn, st, idle_sent);
+	if (idle_sent)
+		hc_log(HC_LOG_INFO, "Készenlét: a képet most senki nem nézi, a telefon nem közvetít");
 
 	uint64_t last_rx = hc_time_ns(), last_ping = 0;
 	while (!c->stop) {
@@ -804,6 +819,14 @@ static int run_session(hc_client *c, const struct hc_client_settings *st, const 
 			if (!hc_conn_send_frame(&conn, HC_MSG_PING, 0, ts, 8))
 				break;
 			last_ping = now;
+		}
+		bool idle = hc_atomic_load(&c->idle) != 0;
+		if (idle != idle_sent) {
+			send_pause(&conn, idle);
+			idle_sent = idle;
+			c->got_keyframe = false; /* folytatáskor kulcskockától dekódolunk */
+			hc_log(HC_LOG_INFO, idle ? "Készenlét: a képet most senki nem nézi, a telefon szünetel"
+						 : "Készenlét vége: a telefon kamerája indul");
 		}
 		struct hc_view pv;
 		hc_mutex_lock(&c->mutex);
@@ -840,6 +863,7 @@ static int run_session(hc_client *c, const struct hc_client_settings *st, const 
 		hc_conn_send_frame(&conn, HC_MSG_BYE, 0, bye, (uint32_t)(sizeof(bye) - 1));
 	}
 	hc_conn_close(&conn);
+	hc_atomic_set(&c->connected, 0);
 	c->got_keyframe = false;
 	c->thermal_step = 0;
 	hc_mutex_lock(&c->mutex);
@@ -1063,6 +1087,11 @@ void hc_client_set_view(hc_client *c, const struct hc_view *v)
 	hc_mutex_unlock(&c->mutex);
 }
 
+void hc_client_set_idle(hc_client *c, bool idle)
+{
+	hc_atomic_set(&c->idle, idle ? 1 : 0);
+}
+
 void hc_client_update(hc_client *c, const struct hc_client_settings *st)
 {
 	hc_mutex_lock(&c->life_mx);
@@ -1097,6 +1126,7 @@ void hc_client_get_info(hc_client *c, struct hc_client_info *out)
 	out->cam_count = c->cam_count;
 	out->in_use_elsewhere = c->in_use_elsewhere;
 	hc_mutex_unlock(&c->mutex);
+	out->connected = hc_atomic_load(&c->connected) != 0;
 }
 
 void hc_client_render_view(hc_client *c, long *rot, bool *flip_h, bool *flip_v)

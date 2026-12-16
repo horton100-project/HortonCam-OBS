@@ -496,6 +496,7 @@ static void scenario_session(struct hc_identity *pc, struct phone *ph, struct ho
 	CHECK(j && json_integer_value(json_object_get(j, "fps")) == 30);
 	CHECK(j && json_integer_value(json_object_get(j, "bitrate")) == 20000000);
 	CHECK(j && strcmp(json_string_value(json_object_get(j, "codec")), "h265") == 0);
+	CHECK(j && json_is_false(json_object_get(j, "pause")));
 	json_decref(j);
 
 	CHECK(p_send_json(&t, HC_MSG_HELLO,
@@ -867,6 +868,68 @@ static void scenario_connect_right_after_pairing(struct hc_identity *pc, struct 
 	hc_client_destroy(c);
 }
 
+/* ------------------------------------------------------------------ 10. készenlét (senki nem nézi a képet) */
+
+static bool read_pause_control(struct ptls *t, bool want)
+{
+	static uint8_t buf[65537];
+	uint32_t len = 0;
+	if (!p_read_type(t, HC_MSG_CONTROL, buf, &len))
+		return false;
+	json_t *j = json_loads((const char *)buf, 0, NULL);
+	json_t *p = j ? json_object_get(j, "pause") : NULL;
+	bool ok = p && json_is_boolean(p) && json_is_true(p) == want;
+	json_decref(j);
+	return ok;
+}
+
+static void scenario_idle(struct hc_identity *pc, struct phone *ph)
+{
+	struct host h;
+	memset(&h, 0, sizeof(h));
+	hc_mutex_init(&h.mx);
+	phone_drain(ph);
+	hc_client *c = make_client(pc, &h, false);
+	hc_client_set_idle(c, true); /* indulás készenlétben: már a CONFIG szól */
+	struct hc_client_settings st;
+	base_settings(&st, ph->port);
+	st.paired = true;
+	memcpy(st.fp, ph->id.fingerprint, 32);
+	snprintf(st.name, sizeof(st.name), "Keszenlet telefon");
+	hc_client_update(c, &st);
+
+	struct ptls t;
+	CHECK(phone_accept(ph, &t, 5000) == 0);
+	static uint8_t buf[65537];
+	uint32_t len = 0;
+	CHECK(p_read_type(&t, HC_MSG_CONFIG, buf, &len));
+	json_t *j = json_loads((const char *)buf, 0, NULL);
+	CHECK(j && json_is_true(json_object_get(j, "pause")));
+	json_decref(j);
+	CHECK(wait_log("Készenlét: a képet most senki nem nézi, a telefon nem közvetít", 3000));
+	struct hc_client_info info;
+	hc_client_get_info(c, &info);
+	CHECK(info.connected);
+
+	/* valaki megnyitja a kamerát: folytatás, majd újra készenlét */
+	hc_client_set_idle(c, false);
+	CHECK(read_pause_control(&t, false));
+	CHECK(wait_log("Készenlét vége: a telefon kamerája indul", 3000));
+	hc_client_set_idle(c, true);
+	CHECK(read_pause_control(&t, true));
+	/* ugyanaz az érték újra: nem megy fölösleges üzenet */
+	hc_client_set_idle(c, true);
+	hc_client_set_idle(c, false);
+	CHECK(read_pause_control(&t, false));
+
+	ptls_close(&t);
+	CHECK(wait_log("Kapcsolat lezárva: Keszenlet telefon", 5000));
+	hc_client_get_info(c, &info);
+	CHECK(!info.connected);
+	hc_client_destroy(c);
+	hc_mutex_destroy(&h.mx);
+}
+
 int main(void)
 {
 	hc_mutex_init(&log_mx);
@@ -906,6 +969,8 @@ int main(void)
 	scenario_stalled_phone(&pc, &ph);
 	printf("9. azonnali kapcsolódás párosítás után...\n");
 	scenario_connect_right_after_pairing(&pc, &ph);
+	printf("10. készenlét...\n");
+	scenario_idle(&pc, &ph);
 
 	close(ph.lsock);
 	hc_identity_free(&ph.id);

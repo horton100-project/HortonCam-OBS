@@ -60,6 +60,7 @@ struct hc_client_info {
 	struct hc_cam cams[HC_MAX_CAMS];
 	int cam_count;
 	bool in_use_elsewhere; /* ugyanezt a telefont egy másik forrás (kliens) már használja */
+	bool connected;        /* él a titkosított kapcsolat a telefonnal */
 };
 
 struct hc_client_callbacks {
@@ -92,6 +93,9 @@ void hc_client_destroy(hc_client *c);
 void hc_client_update(hc_client *c, const struct hc_client_settings *st);
 /* A gazdaprogramban állított képirány/kamera/fény. Első hívás: kezdőérték; később: elküldjük a telefonnak. */
 void hc_client_set_view(hc_client *c, const struct hc_view *v);
+/* Készenlét: senki nem nézi a képet (pl. egy app sem használja a virtuális kamerát), a telefon kamerája és
+ * enkódere álljon le; a kapcsolat megmarad, false-ra ~1 mp alatt indul újra a kép. Régi telefon-app nem ismeri. */
+void hc_client_set_idle(hc_client *c, bool idle);
 /* Párosítás indítása (QR-kód 5 percre). */
 void hc_client_request_pairing(hc_client *c);
 
