@@ -163,3 +163,8 @@ submodule a pluginban és a Desktopban). Átadás a gépek között: a pihenő g
 veszi el (BYE busy/taken, HELLO pause). Kiadás: egyetlen kiadas.bat (fordítás, Desktop-aláírás, feltöltés, kiadások).
 Még nyitott: valódi Teams-hívás + OBS egyszerre (a beállítások előnézetével tesztelve), Desktop önálló függőségei
 (most az OBS-plugin .deps mappáját használja), Linux/macOS Desktop.
+
+Desktop 0.1.2-beta (2026-12-16): a frissítő a 0.1.0/0.1.1-ben a statikus mezők sorrendje miatt nem indult el; javítva,
+az éles frissítés (GitHubról, aláírás-ellenőrzéssel, csendes telepítéssel, újraindulással) tesztelve.
+OBS-plugin 0.4.1-beta: a sehol nem látszó forrás 3 mp után készenlétbe teszi a telefont (átadható); oda-vissza átadás
+Teams ↔ OBS tesztelve (kb. 10 mp a Desktop várakozása miatt, ez így marad).

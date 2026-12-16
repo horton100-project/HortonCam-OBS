@@ -58,6 +58,11 @@ struct hc_source {
 	bool qr_visible;
 	bool qr_hidden_logged;
 	float qr_check_t;
+
+	/* Készenlét: ha a forrás sehol nem látszik (elrejtve, másik jelenet), a telefon pihen, és átadható
+	 * egy másik programnak (pl. a Horton Cam Desktopnak). Csak a grafikus szál (video_tick) használja. */
+	float hidden_t;
+	bool idle;
 };
 
 /* ---- Beállítások írása az OBS felületi szálán (a hálózati szál nem nyúlhat a forrás obs_data-jához). */
@@ -215,9 +220,26 @@ static void cb_qr_hide(void *ctx, bool was_showing)
 }
 
 /* Félmásodpercenként: ha közben elindult/leállt egy kimenet, a QR-kódot elrejtjük/visszatesszük. */
+#define HC_HIDE_IDLE_SEC 3.0f /* ennyi ideig nem látszó forrás: a telefon pihen (jelenetváltáskor ne kapcsolgasson) */
+
 static void hc_video_tick(void *data, float seconds)
 {
 	struct hc_source *hc = data;
+	if (hc->client) {
+		if (obs_source_showing(hc->source)) {
+			hc->hidden_t = 0.0f;
+			if (hc->idle) {
+				hc->idle = false;
+				hc_client_set_idle(hc->client, false);
+			}
+		} else if (!hc->idle) {
+			hc->hidden_t += seconds;
+			if (hc->hidden_t >= HC_HIDE_IDLE_SEC) {
+				hc->idle = true;
+				hc_client_set_idle(hc->client, true);
+			}
+		}
+	}
 	if (!os_atomic_load_long(&hc->show_qr))
 		return;
 	hc->qr_check_t += seconds;
