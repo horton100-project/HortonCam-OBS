@@ -3,10 +3,10 @@
 ; Fordítás: release.bat (a lefordított plugint az install\horton-cam mappából veszi)
 
 #ifndef AppVersion
-  #define AppVersion "0.4.1-beta"
+  #define AppVersion "0.4.2-beta"
 #endif
 #ifndef FileVersion
-  #define FileVersion "0.4.1.0"
+  #define FileVersion "0.4.2.0"
 #endif
 
 [Setup]
@@ -18,7 +18,8 @@ AppPublisher=horton100-project
 AppPublisherURL=https://github.com/horton100-project/HortonCam-OBS
 AppSupportURL=https://github.com/horton100-project/HortonCam-OBS/issues
 AppUpdatesURL=https://github.com/horton100-project/HortonCam-OBS/releases
-; Az OBS hivatalos, minden felhasználónak szóló bővítménymappája
+; Az OBS hivatalos, minden felhasználónak szóló bővítménymappája, az OBS 33+ új szerkezetével:
+;   plugins\horton-cam\horton-cam.dll és plugins\horton-cam\data\* (a régi bin\64bit forma „Legacy”, az OBS 34 már nem tölti be)
 DefaultDirName={commonappdata}\obs-studio\plugins\horton-cam
 DisableDirPage=yes
 DisableProgramGroupPage=yes
@@ -47,9 +48,18 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [CustomMessages]
 hungarian.ObsRunning=Az OBS Studio fut. Zárd be, majd kattints az Újra gombra.
 english.ObsRunning=OBS Studio is running. Please close it, then click Retry.
+hungarian.ObsTooOld=Ehhez a pluginhoz OBS Studio 33 vagy újabb kell (a telepített: %1). Frissítsd az OBS-t: https://obsproject.com
+english.ObsTooOld=This plugin needs OBS Studio 33 or newer (installed: %1). Please update OBS: https://obsproject.com
+
+[InstallDelete]
+; a 0.4.1-es és korábbi (régi, „Legacy”) elrendezés maradéka
+Type: files; Name: "{app}\bin\64bit\horton-cam.dll"
+Type: files; Name: "{app}\bin\64bit\horton-cam.pdb"
+Type: dirifempty; Name: "{app}\bin\64bit"
+Type: dirifempty; Name: "{app}\bin"
 
 [Files]
-Source: "..\install\horton-cam\bin\64bit\horton-cam.dll"; DestDir: "{app}\bin\64bit"; Flags: ignoreversion
+Source: "..\install\horton-cam\bin\64bit\horton-cam.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\install\horton-cam\data\*"; DestDir: "{app}\data"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 Source: "horton-cam.ico"; DestDir: "{app}"; Flags: ignoreversion
@@ -77,8 +87,35 @@ begin
   end;
 end;
 
-function InitializeSetup(): Boolean;
+{ A telepített OBS főverziója (0 = nem található, pl. hordozható OBS: ilyenkor nem akadályozzuk). }
+function ObsMajor(var VerText: String): Integer;
+var
+  Dir: String;
+  MS, LS: Cardinal;
 begin
+  Result := 0;
+  VerText := '';
+  if not RegQueryStringValue(HKLM64, 'SOFTWARE\OBS Studio', '', Dir) then
+    if not RegQueryStringValue(HKLM32, 'SOFTWARE\OBS Studio', '', Dir) then
+      Exit;
+  if not GetVersionNumbers(AddBackslash(Dir) + 'bin\64bit\obs64.exe', MS, LS) then
+    Exit;
+  Result := MS shr 16;
+  VerText := Format('%d.%d.%d', [MS shr 16, MS and $FFFF, LS shr 16]);
+end;
+
+function InitializeSetup(): Boolean;
+var
+  Major: Integer;
+  VerText: String;
+begin
+  Major := ObsMajor(VerText);
+  if (Major > 0) and (Major < 33) then
+  begin
+    SuppressibleMsgBox(FmtMessage(CustomMessage('ObsTooOld'), [VerText]), mbCriticalError, MB_OK, IDOK);
+    Result := False;
+    Exit;
+  end;
   Result := WaitForObsClosed();
 end;
 

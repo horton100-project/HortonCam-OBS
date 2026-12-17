@@ -29,6 +29,17 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 OBS_DECLARE_MODULE()
 OBS_MODULE_USE_DEFAULT_LOCALE(PLUGIN_NAME, "en-US")
 
+/* A bővítménykezelőben megjelenő név és leírás (OBS 32+; nélküle a fájlnév látszik). */
+MODULE_EXPORT const char *obs_module_name(void)
+{
+	return "Horton Cam";
+}
+
+MODULE_EXPORT const char *obs_module_description(void)
+{
+	return obs_module_text("HortonCam.ModuleDescription");
+}
+
 extern struct obs_source_info hc_source_info;
 extern struct obs_source_info hc_feed_info;
 
