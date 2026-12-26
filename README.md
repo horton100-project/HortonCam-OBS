@@ -20,6 +20,8 @@ The phone app is a separate repository: **[HortonCam-Android](https://github.com
 - Camera selection (back / front / wide), "Maximum" resolution per camera
 - Automatic orientation (portrait / landscape / upside down) plus manual rotation and mirroring – done on the GPU
 - Light: the camera LED (back camera) or a white "screen light" (front camera)
+- Phone sound (optional, off by default on the phone): the microphone as the source's audio, in sync with the picture
+- Image settings in the source properties: exposure, exposure / white balance / focus lock, stabilization
 - Thermal protection: the phone lowers FPS/resolution step by step when it gets hot, and recovers when it cools down
 
 ## Requirements
@@ -104,7 +106,8 @@ QR Code generator library by Project Nayuki (MIT, from obs-deps), FFmpeg (LGPL, 
 ### Magyarul röviden
 
 Android telefonok vezeték nélküli 4K kameraként az OBS-ben – ingyenes, nyílt forráskódú, több telefon egyszerre.
-QR-kódos párosítás, kétirányú TLS 1.3 titkosítás, kameraválasztás, automatikus képirány, fény és hővédelem.
+QR-kódos párosítás, kétirányú TLS 1.3 titkosítás, kameraválasztás, automatikus képirány, fény és hővédelem,
+a telefon hangja (a telefonon kapcsolható be), képbeállítások (expozíció, rögzítések, stabilizálás).
 Windowson telepítővel, Linuxon a `build-linux.sh` scripttel (a saját felhasználóddal futtasd, nem rootként).
 Béta verzió: visszajelzést és hibajelentést szívesen fogadunk. Biztonsági hibát kérjük e-mailben jelezz:
 horton100gaming@gmail.com.

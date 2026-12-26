@@ -37,6 +37,14 @@
 #define S_FLIP_V "flip_v"
 #define S_LIGHT "light_on"
 #define S_LIGHT_LEVEL "light_level"
+#define S_EV "image_ev"
+#define S_AE_LOCK "image_ae_lock"
+#define S_AWB_LOCK "image_awb_lock"
+#define S_FOCUS_LOCK "image_focus_lock"
+#define S_STAB "image_stab"
+
+/* A telefon (késve érkező) jelentése ennyi ideig nem írja felül a felhasználó friss állítását. */
+#define IMAGE_HOLD_NS (2500000000ULL)
 
 #define QR_W 1280
 #define QR_H 720
@@ -63,11 +71,23 @@ struct hc_source {
 	 * egy másik programnak (pl. a Horton Cam Desktopnak). Csak a grafikus szál (video_tick) használja. */
 	float hidden_t;
 	bool idle;
+
+	/* Képbeállítások (telefon-app 0.6+): a telefon a gazda. img_mx védi. */
+	pthread_mutex_t img_mx;
+	struct hc_image img_phone;     /* amit a telefon utoljára jelentett (vagy amit épp elküldtünk) */
+	struct hc_image_caps img_caps; /* a kiválasztott kamera képességei */
+	bool img_have;
+	uint64_t img_hold_until;
+	float img_check_t;
+
+	/* Hang: a telefon időbélyegét az OBS órájához kötjük (csak a hálózati szál használja). */
+	int64_t audio_base_ns;
+	bool mixers_checked; /* csak a grafikus szál használja */
 };
 
 /* ---- Beállítások írása az OBS felületi szálán (a hálózati szál nem nyúlhat a forrás obs_data-jához). */
 
-enum settings_kind { SET_PAIRING, SET_VIEW };
+enum settings_kind { SET_PAIRING, SET_VIEW, SET_IMAGE };
 
 struct settings_task {
 	obs_weak_source_t *weak;
@@ -76,6 +96,7 @@ struct settings_task {
 	char id_hex[17];
 	char name[64];
 	struct hc_view view;
+	struct hc_image image;
 };
 
 static void settings_task_run(void *param)
@@ -88,6 +109,12 @@ static void settings_task_run(void *param)
 			obs_data_set_string(s, S_PAIRED_FP, t->fp_hex);
 			obs_data_set_string(s, S_PAIRED_ID, t->id_hex);
 			obs_data_set_string(s, S_PAIRED_NAME, t->name);
+		} else if (t->kind == SET_IMAGE) {
+			obs_data_set_double(s, S_EV, t->image.ev10 / 10.0);
+			obs_data_set_bool(s, S_AE_LOCK, t->image.ae_lock);
+			obs_data_set_bool(s, S_AWB_LOCK, t->image.awb_lock);
+			obs_data_set_bool(s, S_FOCUS_LOCK, t->image.focus_lock);
+			obs_data_set_bool(s, S_STAB, t->image.stabilization);
 		} else {
 			obs_data_set_int(s, S_ROTATION, t->view.mode);
 			obs_data_set_bool(s, S_FLIP_H, t->view.flip_h);
@@ -134,6 +161,30 @@ static void cb_frame(void *ctx, const struct hc_frame *f)
 					       out.color_range_max);
 	out.full_range = f->full_range;
 	obs_source_output_video(hc->feed, &out);
+}
+
+/* A telefon hangja (ha a telefonon be van kapcsolva). Az időbélyeget a telefon egyenletes órájából számoljuk, az OBS
+ * órájához kötve; ha nagyon elcsúszna (pl. szünet után), újra igazítjuk. */
+static void cb_audio(void *ctx, const struct hc_audio *a)
+{
+	struct hc_source *hc = ctx;
+	if (a->channels < 1 || a->channels > 2 || !a->frames)
+		return;
+	int64_t now = (int64_t)os_gettime_ns();
+	int64_t ts = hc->audio_base_ns + a->pts_us * 1000;
+	if (!hc->audio_base_ns || ts - now > 200000000LL || now - ts > 200000000LL) {
+		hc->audio_base_ns = now - a->pts_us * 1000;
+		ts = now;
+	}
+	struct obs_source_audio out = {0};
+	for (uint32_t c = 0; c < a->channels; c++)
+		out.data[c] = (const uint8_t *)a->data[c];
+	out.frames = a->frames;
+	out.speakers = a->channels == 2 ? SPEAKERS_STEREO : SPEAKERS_MONO;
+	out.format = AUDIO_FORMAT_FLOAT_PLANAR;
+	out.samples_per_sec = a->rate;
+	out.timestamp = (uint64_t)ts;
+	obs_source_output_audio(hc->source, &out);
 }
 
 static bool output_active_cb(void *param, obs_output_t *output)
@@ -225,6 +276,18 @@ static void cb_qr_hide(void *ctx, bool was_showing)
 static void hc_video_tick(void *data, float seconds)
 {
 	struct hc_source *hc = data;
+	if (!hc->mixers_checked) {
+		/* A 0.5 előtt mentett forrásnak nem volt hangja, ezért az OBS egy hangsávhoz sem rendelte hozzá
+		 * („Nem hozzárendelt”). Egyszer az 1. sávra tesszük; utána a felhasználó választása marad. */
+		hc->mixers_checked = true;
+		obs_data_t *s = obs_source_get_settings(hc->source);
+		if (!obs_data_get_bool(s, "hc_audio_init")) {
+			if (obs_source_get_audio_mixers(hc->source) == 0)
+				obs_source_set_audio_mixers(hc->source, 1);
+			obs_data_set_bool(s, "hc_audio_init", true);
+		}
+		obs_data_release(s);
+	}
 	if (hc->client) {
 		if (obs_source_showing(hc->source)) {
 			hc->hidden_t = 0.0f;
@@ -238,6 +301,36 @@ static void hc_video_tick(void *data, float seconds)
 				hc->idle = true;
 				hc_client_set_idle(hc->client, true);
 			}
+		}
+	}
+	/* Képbeállítások: a telefon jelentését a forrás beállításaiba írjuk (fél másodpercenként nézzük). */
+	hc->img_check_t += seconds;
+	if (hc->client && hc->img_check_t >= 0.5f) {
+		hc->img_check_t = 0.0f;
+		struct hc_image im;
+		struct hc_image_caps cp;
+		hc_client_get_image(hc->client, &im, &cp);
+		pthread_mutex_lock(&hc->img_mx);
+		bool caps_changed = memcmp(&cp, &hc->img_caps, sizeof(cp)) != 0;
+		bool held = os_gettime_ns() < hc->img_hold_until;
+		bool val_changed = cp.known && !held && (!hc->img_have || memcmp(&im, &hc->img_phone, sizeof(im)) != 0);
+		hc->img_caps = cp;
+		if (val_changed) {
+			hc->img_phone = im;
+			hc->img_have = true;
+		}
+		if (!cp.known)
+			hc->img_have = false;
+		pthread_mutex_unlock(&hc->img_mx);
+		if (val_changed || caps_changed) {
+			/* Új érték a telefonról, vagy csak a képességek változtak (pl. kameraváltás): a beállítások és
+			 * a nyitott tulajdonságablak is frissüljön. */
+			struct settings_task *t = bzalloc(sizeof(*t));
+			t->kind = SET_IMAGE;
+			pthread_mutex_lock(&hc->img_mx);
+			t->image = hc->img_phone;
+			pthread_mutex_unlock(&hc->img_mx);
+			queue_settings(hc, t);
 		}
 	}
 	if (!os_atomic_load_long(&hc->show_qr))
@@ -323,6 +416,8 @@ static void read_settings(struct hc_client_settings *st, obs_data_t *s)
 	st->bitrate_mbps = (int)obs_data_get_int(s, S_BITRATE);
 	if (st->bitrate_mbps < 1 || st->bitrate_mbps > 100)
 		st->bitrate_mbps = 20;
+	/* A telefon hangját mindig kérjük; a telefonon dönti el a felhasználó, hogy küldje-e (alapból nem). */
+	st->audio = true;
 }
 
 static void read_view(struct hc_view *v, obs_data_t *s)
@@ -355,6 +450,41 @@ static void hc_update(void *data, obs_data_t *settings)
 	read_view(&v, settings);
 	hc_client_set_view(hc->client, &v);
 	hc_client_update(hc->client, &st);
+
+	/* Képbeállítás: csak ha a telefon már jelentett (ő a gazda), és a felhasználó valóban mást állított be. */
+	struct hc_image im;
+	memset(&im, 0, sizeof(im));
+	double ev = obs_data_get_double(settings, S_EV);
+	im.ev10 = (int)lround(ev * 10.0);
+	if (im.ev10 < -40)
+		im.ev10 = -40;
+	if (im.ev10 > 40)
+		im.ev10 = 40;
+	im.ae_lock = obs_data_get_bool(settings, S_AE_LOCK);
+	im.awb_lock = obs_data_get_bool(settings, S_AWB_LOCK);
+	im.focus_lock = obs_data_get_bool(settings, S_FOCUS_LOCK);
+	im.stabilization = obs_data_get_bool(settings, S_STAB);
+	pthread_mutex_lock(&hc->img_mx);
+	bool send = hc->img_have && memcmp(&im, &hc->img_phone, sizeof(im)) != 0;
+	/* a nem támogatott beállításokat nem írjuk felül (rejtett mezők régi értéke) */
+	if (send) {
+		if (!hc->img_caps.ae_lock)
+			im.ae_lock = hc->img_phone.ae_lock;
+		if (!hc->img_caps.awb_lock)
+			im.awb_lock = hc->img_phone.awb_lock;
+		if (!hc->img_caps.focus_lock)
+			im.focus_lock = hc->img_phone.focus_lock;
+		if (!hc->img_caps.stabilization)
+			im.stabilization = hc->img_phone.stabilization;
+		send = memcmp(&im, &hc->img_phone, sizeof(im)) != 0;
+	}
+	if (send) {
+		hc->img_phone = im;
+		hc->img_hold_until = os_gettime_ns() + IMAGE_HOLD_NS;
+	}
+	pthread_mutex_unlock(&hc->img_mx);
+	if (send)
+		hc_client_set_image(hc->client, &im);
 }
 
 static void *hc_create(obs_data_t *settings, obs_source_t *source)
@@ -362,6 +492,7 @@ static void *hc_create(obs_data_t *settings, obs_source_t *source)
 	struct hc_source *hc = bzalloc(sizeof(*hc));
 	hc->source = source;
 	pthread_mutex_init(&hc->qr_mx, NULL);
+	pthread_mutex_init(&hc->img_mx, NULL);
 	/* Csak a frissen hozzáadott forrásnál jelenjen meg magától a QR-kód (mentett, párosítatlan forrásnál gombbal). */
 	bool pair_request = !obs_data_has_user_value(settings, S_PAIRED_FP) && !obs_data_get_bool(settings, "hc_created");
 	obs_data_set_bool(settings, "hc_created", true);
@@ -378,6 +509,7 @@ static void *hc_create(obs_data_t *settings, obs_source_t *source)
 		.paired = cb_paired,
 		.view_from_phone = cb_view_from_phone,
 		.text = cb_text,
+		.audio = cb_audio,
 	};
 	char app[64];
 	snprintf(app, sizeof(app), "horton-cam-obs %s", PLUGIN_VERSION);
@@ -397,6 +529,7 @@ static void hc_destroy(void *data)
 	qr_free_locked(hc);
 	pthread_mutex_unlock(&hc->qr_mx);
 	pthread_mutex_destroy(&hc->qr_mx);
+	pthread_mutex_destroy(&hc->img_mx);
 	bfree(hc);
 }
 
@@ -413,6 +546,11 @@ static void hc_defaults(obs_data_t *settings)
 	obs_data_set_default_bool(settings, S_FLIP_V, false);
 	obs_data_set_default_bool(settings, S_LIGHT, false);
 	obs_data_set_default_int(settings, S_LIGHT_LEVEL, 0);
+	obs_data_set_default_double(settings, S_EV, 0.0);
+	obs_data_set_default_bool(settings, S_AE_LOCK, false);
+	obs_data_set_default_bool(settings, S_AWB_LOCK, false);
+	obs_data_set_default_bool(settings, S_FOCUS_LOCK, false);
+	obs_data_set_default_bool(settings, S_STAB, false);
 }
 
 static bool unpair_clicked(obs_properties_t *props, obs_property_t *p, void *data)
@@ -493,6 +631,32 @@ static obs_properties_t *hc_properties(void *data)
 	obs_properties_add_bool(props, S_LIGHT, obs_module_text(lkey));
 	if (strcmp(lkind, "led") == 0 && lmax > 1)
 		obs_properties_add_int_slider(props, S_LIGHT_LEVEL, obs_module_text("HortonCam.LightLevel"), 1, lmax, 1);
+
+	/* Képbeállítások: csak amit a telefon kiválasztott kamerája tud (telefon-app 0.6+) */
+	struct hc_image_caps cp;
+	memset(&cp, 0, sizeof(cp));
+	if (have)
+		hc_client_get_image(hc->client, NULL, &cp);
+	if (cp.known) {
+		obs_properties_add_text(props, "image_title", obs_module_text("HortonCam.ImageTitle"), OBS_TEXT_INFO);
+		if (cp.ev_step100 > 0 && cp.ev_max10 > cp.ev_min10) {
+			obs_property_t *evp = obs_properties_add_float_slider(props, S_EV, obs_module_text("HortonCam.Exposure"),
+									     cp.ev_min10 / 10.0, cp.ev_max10 / 10.0,
+									     cp.ev_step100 / 100.0);
+			obs_property_float_set_suffix(evp, " EV");
+		}
+		if (cp.ae_lock)
+			obs_properties_add_bool(props, S_AE_LOCK, obs_module_text("HortonCam.AeLock"));
+		if (cp.awb_lock)
+			obs_properties_add_bool(props, S_AWB_LOCK, obs_module_text("HortonCam.AwbLock"));
+		if (cp.focus_lock)
+			obs_properties_add_bool(props, S_FOCUS_LOCK, obs_module_text("HortonCam.FocusLock"));
+		if (cp.stabilization)
+			obs_properties_add_bool(props, S_STAB, obs_module_text("HortonCam.Stabilization"));
+	} else if (info.connected) {
+		obs_properties_add_text(props, "image_old", obs_module_text("HortonCam.ImageOldApp"), OBS_TEXT_INFO);
+	}
+	obs_properties_add_text(props, "audio_note", obs_module_text("HortonCam.AudioNote"), OBS_TEXT_INFO);
 
 	obs_property_t *camp = obs_properties_add_list(props, S_CAMERA, obs_module_text("HortonCam.Camera"),
 						       OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
@@ -623,7 +787,8 @@ struct obs_source_info hc_feed_info = {
 struct obs_source_info hc_source_info = {
 	.id = "horton_cam_source",
 	.type = OBS_SOURCE_TYPE_INPUT,
-	.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_CUSTOM_DRAW | OBS_SOURCE_SRGB | OBS_SOURCE_DO_NOT_DUPLICATE,
+	.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_AUDIO | OBS_SOURCE_CUSTOM_DRAW | OBS_SOURCE_SRGB |
+			OBS_SOURCE_DO_NOT_DUPLICATE,
 	.get_width = hc_get_width,
 	.get_height = hc_get_height,
 	.video_render = hc_video_render,
