@@ -9,6 +9,8 @@ Use Android phones as wireless 4K cameras in OBS Studio – free, open source, m
 
 The phone app is a separate repository: **[HortonCam-Android](https://github.com/horton100-project/HortonCam-Android)**.
 
+📣 **News and updates on Facebook** (in Hungarian): [Horton 100 Gaming Tech](https://www.facebook.com/profile.php?id=61552259891042)
+
 ## Features
 
 - Up to 4K 30 FPS per phone, H.265/H.264 hardware encoding on the phone, hardware decoding (D3D11VA) on the PC
